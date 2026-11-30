@@ -488,10 +488,12 @@ class ElevenLabsController extends Controller
             'reglas_eliminar' => ['sometimes', 'array'],
             'reglas_eliminar.*' => ['integer'],
 
-            // Pestana Politica: el valor llega como lista de estados marcados.
+            // Pestana Politica: cada opcion puede venir como lista (casillas) o
+            // como valor suelto (numero de minutos, motivo de fin elegido), asi
+            // que aqui solo se exige que exista; `OpcionesElevenLabs::guardar()`
+            // valida el dominio de cada una.
             'opciones' => ['sometimes', 'array'],
-            'opciones.*' => ['array'],
-            'opciones.*.*' => ['string', 'max:64'],
+            'opciones.*' => ['nullable'],
         ]);
 
         $resumen = [
@@ -622,7 +624,14 @@ class ElevenLabsController extends Controller
             'rango_texto' => ['nullable', 'string', 'max:120'],
         ]);
 
-        $ids = array_values(array_unique($datos['conversation_ids']));
+        // Los ids se manejan en MAYUSCULAS de punta a punta: es como se guardan
+        // (`llamadas.vapi_id`, `el_id`, `tmp_lotes_det.vapi_id`) y asi coinciden
+        // las comparaciones. Para llamar a la API no hay problema: el cliente
+        // baja el id a minusculas, que es como lo emite ElevenLabs.
+        $ids = array_map(
+            fn ($id) => mb_strtoupper(trim((string) $id)),
+            array_values(array_unique($datos['conversation_ids']))
+        );
 
         // El lote se crea en el primer bloque; los siguientes lo reciben.
         $loteId = $datos['lote_id'] ?? null;
@@ -751,7 +760,11 @@ class ElevenLabsController extends Controller
             'conversation_ids.*' => ['required', 'string', 'max:64'],
         ]);
 
-        $ids = array_values(array_unique($datos['conversation_ids']));
+        // Igual que en `importar()`: los ids se comparan en MAYUSCULAS.
+        $ids = array_map(
+            fn ($id) => mb_strtoupper(trim((string) $id)),
+            array_values(array_unique($datos['conversation_ids']))
+        );
         $yaImportadas = $this->traductor->yaImportadas($ids);
 
         $llamadas = [];

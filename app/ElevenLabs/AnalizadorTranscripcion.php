@@ -271,6 +271,11 @@ class AnalizadorTranscripcion
     /**
      * Suma evidencia de lo que dice el conductor. Devuelve true si llega al
      * umbral, pero los fragmentos de `analisis_transcripcion` se acumulan siempre.
+     *
+     * Los fragmentos van en MAYUSCULAS (pedido del 2026-11-30): la etiqueta se
+     * guarda en `analisis_transcripcion` y se compara/lee junto a las de BUZON,
+     * NO HABLA y CUELGA, que ya estaban asi. Antes las frases de las listas se
+     * pasaban a minusculas y quedaban mezcladas.
      */
     public function sintaxis(string $texto): bool
     {
@@ -278,21 +283,21 @@ class AnalizadorTranscripcion
 
         foreach (self::COLA_MEDIAS as $frase) {
             if (str_contains($texto, $frase)) {
-                $this->analisis_transcripcion .= 'hay cola ';
+                $this->analisis_transcripcion .= 'HAY COLA ';
                 $score++;
             }
         }
 
         foreach (self::LLAMAN_MEDIAS as $frase) {
             if (str_contains($texto, $frase)) {
-                $this->analisis_transcripcion .= 'van a llamar ';
+                $this->analisis_transcripcion .= 'VAN A LLAMAR ';
                 $score++;
             }
         }
 
         foreach (self::ESPERA_MEDIAS as $frase) {
             if (str_contains($texto, $frase)) {
-                $this->analisis_transcripcion .= 'esperando ';
+                $this->analisis_transcripcion .= 'ESPERANDO ';
                 $score++;
             }
         }
@@ -302,7 +307,7 @@ class AnalizadorTranscripcion
                 if ($this->analisis_transcripcion !== '') {
                     $this->analisis_transcripcion .= '- ';
                 }
-                $this->analisis_transcripcion .= 'carga ';
+                $this->analisis_transcripcion .= 'CARGA ';
                 $score++;
             }
         }
@@ -312,28 +317,28 @@ class AnalizadorTranscripcion
                 if ($this->analisis_transcripcion !== '') {
                     $this->analisis_transcripcion .= '- ';
                 }
-                $this->analisis_transcripcion .= 'descarga';
+                $this->analisis_transcripcion .= 'DESCARGA';
                 $score++;
             }
         }
 
         foreach (self::ENTRAR_MEDIAS as $frase) {
             if (str_contains($texto, $frase)) {
-                $this->analisis_transcripcion .= '+ ' . mb_strtolower($frase);
+                $this->analisis_transcripcion .= '+ ' . $frase;
                 $score += 1;
             }
         }
 
         foreach (self::SALIR_MEDIAS as $frase) {
             if (str_contains($texto, $frase)) {
-                $this->analisis_transcripcion .= '+ ' . mb_strtolower($frase);
+                $this->analisis_transcripcion .= '+ ' . $frase;
                 $score += 1;
             }
         }
 
         foreach (self::REFUERZO as $frase) {
             if (str_contains($texto, $frase)) {
-                $this->analisis_transcripcion .= '+ ' . mb_strtolower($frase);
+                $this->analisis_transcripcion .= '+ ' . $frase;
                 $score += 1;
             }
         }
@@ -344,6 +349,10 @@ class AnalizadorTranscripcion
                 $score += 0.5;
             }
         }
+
+        // Red de seguridad: la columna se guarda en MAYUSCULAS y SIN TILDES
+        // (`Texto::mayusculasSinTildes`) y no puede salir nada con tilde de aqui.
+        $this->analisis_transcripcion = Texto::mayusculasSinTildes($this->analisis_transcripcion);
 
         return $score >= 3;
     }

@@ -8,38 +8,69 @@ use Illuminate\Support\Facades\DB;
  * Opciones del modulo Eleven Labs que se editan desde la pantalla (Etapa 6).
  *
  * Viven en `elevenlabs_opciones` (clave -> valor) para no volver a tocar codigo
- * cada vez que cambia una politica. Hoy hay una sola opcion: que estados de
- * llamada entran al lote.
+ * cada vez que cambia una politica. Hay tres formas de opcion:
  *
- * El valor se guarda como texto (`done,failed`) para que la tabla sirva tambien
- * para opciones de un solo valor sin agregar columnas; esta clase lo parte en
- * array y valida contra las opciones conocidas antes de guardar.
+ *   lista     varias casillas; en la base, valores separados por coma
+ *   numero    un entero (ejm los minutos para dar por vencida una llamada)
+ *   seleccion un valor elegido de una lista que sale de otra tabla
+ *             (hoy, el motivo de fin de `razones_finalizacion`)
+ *
+ * El valor se guarda siempre como texto; esta clase lo parte, lo valida contra
+ * las opciones conocidas y lo devuelve tipado. Lo que se lea de la base pero no
+ * este en la lista permitida se descarta (en las listas), para que una fila
+ * editada a mano en MySQL no rompa la importacion.
  */
 class OpcionesElevenLabs
 {
     /**
      * Opciones conocidas: que se puede elegir y como se dibuja.
      *
-     * `opciones` son los valores permitidos (clave => etiqueta). Lo que no este
-     * aqui no se guarda, y lo que se lea de la base se filtra: asi una fila
-     * editada a mano en MySQL no rompe la importacion.
+     * `opciones` son los valores permitidos (clave => etiqueta) y `por_defecto`
+     * lo que se usa si la fila no existe. Lo que no este aqui no se guarda.
      */
     public const DEFINICIONES = [
         'estados_a_importar' => [
-            'multiple' => true,
+            'tipo' => 'lista',
             'opciones' => [
                 'done' => 'Terminada (done)',
-                'initiated' => 'Iniciada (initiated)',
                 'failed' => 'Fallida (failed)',
+                'initiated' => 'Iniciada (initiated)',
+                'in-progress' => 'En curso (in-progress)',
+                'processing' => 'Procesando (processing)',
             ],
             // Con `initiated` adentro entran llamadas que aun no tienen
             // transcripcion ni analisis: la conversacion no ha terminado.
             'por_defecto' => ['done', 'failed'],
         ],
+
+        'minutos_para_vencer' => [
+            'tipo' => 'numero',
+            'min' => 0,
+            'max' => 10080, // una semana
+            'por_defecto' => 60,
+        ],
+
+        'estados_que_vencen' => [
+            'tipo' => 'lista',
+            'opciones' => [
+                'initiated' => 'Iniciada (initiated)',
+                'in-progress' => 'En curso (in-progress)',
+                'processing' => 'Procesando (processing)',
+            ],
+            'por_defecto' => ['initiated'],
+        ],
+
+        'motivo_vencida' => [
+            'tipo' => 'seleccion',
+            'fuente' => 'razones',
+            'por_defecto' => 'TWILIO-FAILED-TO-CONNECT-CALL',
+        ],
     ];
 
     /** @var array<string, array<int, string>>|null cache por peticion */
     private static ?array $valores = null;
+
+    // --------------------------------------------------------------- lectura
 
     /**
      * Estados que entran al lote, en el orden en que se configuraron.
@@ -48,14 +79,48 @@ class OpcionesElevenLabs
      */
     public function estadosAImportar(): array
     {
-        return $this->valores()['estados_a_importar'] ?? self::DEFINICIONES['estados_a_importar']['por_defecto'];
+        return $this->valores()['estados_a_importar']
+            ?? self::DEFINICIONES['estados_a_importar']['por_defecto'];
     }
 
     /**
-     * ¿Este `status` de ElevenLabs entra al lote?
+     * Estados a los que se les aplica la regla de vencimiento.
+     *
+     * @return array<int, string>
+     */
+    public function estadosQueVencen(): array
+    {
+        return $this->valores()['estados_que_vencen']
+            ?? self::DEFINICIONES['estados_que_vencen']['por_defecto'];
+    }
+
+    /**
+     * Minutos a partir de los cuales una llamada se da por vencida.
+     * 0 (o menos) = regla desactivada.
+     */
+    public function minutosParaVencer(): int
+    {
+        $valor = $this->valores()['minutos_para_vencer'][0] ?? null;
+
+        return max(0, (int) ($valor ?? self::DEFINICIONES['minutos_para_vencer']['por_defecto']));
+    }
+
+    /** Motivo de fin que se le pone a una llamada vencida. */
+    public function motivoVencida(): string
+    {
+        $valor = $this->valores()['motivo_vencida'][0] ?? null;
+
+        return (string) ($valor ?? self::DEFINICIONES['motivo_vencida']['por_defecto']);
+    }
+
+    /**
+     * ¿Este `status` de ElevenLabs entra al lote por si solo?
      *
      * Un `status` vacio entra: preferimos importar y que se vea en el lote antes
      * que descartar una llamada en silencio por un campo que no vino.
+     *
+     * Ojo: esto NO mira la regla de vencidas; de eso se encarga
+     * `TraductorElevenLabs::evaluar()`.
      */
     public function estadoEsImportable(?string $estado): bool
     {
@@ -68,10 +133,12 @@ class OpcionesElevenLabs
         return in_array($estado, $this->estadosAImportar(), true);
     }
 
+    // ---------------------------------------------------------------- pantalla
+
     /**
      * Todas las opciones con lo necesario para dibujarlas.
      *
-     * @return array<int, array{clave: string, etiqueta: string, ayuda: ?string, multiple: bool, opciones: array<string, string>, valores: array<int, string>, valor_texto: string}>
+     * @return array<int, array{clave: string, etiqueta: string, ayuda: ?string, tipo: string, opciones: array<string, string>, valores: array<int, string>, valor_texto: string, min: ?int, max: ?int}>
      */
     public function paraPantalla(): array
     {
@@ -81,16 +148,21 @@ class OpcionesElevenLabs
 
         foreach ($filas as $fila) {
             $clave = (string) $fila->clave;
-            $definicion = self::DEFINICIONES[$clave] ?? ['multiple' => false, 'opciones' => []];
+            $definicion = self::DEFINICIONES[$clave] ?? null;
+            if ($definicion === null) {
+                continue; // opcion que la pantalla no sabe dibujar
+            }
 
             $salida[] = [
                 'clave' => $clave,
                 'etiqueta' => (string) $fila->etiqueta,
                 'ayuda' => $fila->ayuda !== null ? (string) $fila->ayuda : null,
-                'multiple' => (bool) ($definicion['multiple'] ?? false),
-                'opciones' => $definicion['opciones'] ?? [],
+                'tipo' => $definicion['tipo'],
+                'opciones' => $this->opcionesDe($clave),
                 'valores' => $valores[$clave] ?? [],
                 'valor_texto' => (string) $fila->valor,
+                'min' => $definicion['min'] ?? null,
+                'max' => $definicion['max'] ?? null,
             ];
         }
 
@@ -98,10 +170,38 @@ class OpcionesElevenLabs
     }
 
     /**
+     * Valores posibles de una opcion: los fijos de la definicion o los que
+     * salen de otra tabla (hoy solo `razones_finalizacion`).
+     *
+     * @return array<string, string>
+     */
+    public function opcionesDe(string $clave): array
+    {
+        $definicion = self::DEFINICIONES[$clave] ?? null;
+        if ($definicion === null) {
+            return [];
+        }
+
+        if (($definicion['fuente'] ?? '') === 'razones') {
+            $opciones = [];
+            foreach (DB::table('razones_finalizacion')->orderBy('id')->get(['name', 'nombre']) as $razon) {
+                $opciones[(string) $razon->name] = $razon->name . ' — ' . $razon->nombre;
+            }
+
+            return $opciones;
+        }
+
+        return $definicion['opciones'] ?? [];
+    }
+
+    // ---------------------------------------------------------------- guardado
+
+    /**
      * Guarda las opciones recibidas de la pantalla.
      *
-     * Ignora claves desconocidas y valores fuera de la lista permitida: el
-     * formulario puede venir manipulado y esto termina en la importacion.
+     * Ignora claves desconocidas y valores fuera de rango o de la lista
+     * permitida: el formulario puede venir manipulado y esto termina en la
+     * importacion.
      *
      * @param  array<string, mixed>  $entrada
      * @return array<int, string> claves realmente guardadas
@@ -115,27 +215,16 @@ class OpcionesElevenLabs
                 continue;
             }
 
-            $permitidos = array_keys($definicion['opciones'] ?? []);
-            $recibidos = is_array($entrada[$clave]) ? $entrada[$clave] : [$entrada[$clave]];
+            $valor = $this->valorValido($clave, $definicion, $entrada[$clave]);
 
-            $limpios = [];
-            foreach ($recibidos as $valor) {
-                $valor = trim((string) $valor);
-                if ($valor !== '' && in_array($valor, $permitidos, true) && ! in_array($valor, $limpios, true)) {
-                    $limpios[] = $valor;
-                }
-            }
-
-            // Una lista vacia dejaria el modulo sin importar nada: se mantiene lo
-            // que ya estaba en vez de aceptar un guardado que no trae nada.
-            if ($limpios === [] && ($definicion['multiple'] ?? false)) {
-                continue;
+            if ($valor === null) {
+                continue; // no se guarda nada: se conserva lo que ya estaba
             }
 
             DB::table('elevenlabs_opciones')
                 ->where('clave', $clave)
                 ->update([
-                    'valor' => mb_substr(implode(',', $limpios), 0, 255),
+                    'valor' => mb_substr($valor, 0, 255),
                     'updated_at' => now(),
                 ]);
 
@@ -146,6 +235,60 @@ class OpcionesElevenLabs
 
         return $guardadas;
     }
+
+    /**
+     * Valida un valor recibido y lo devuelve listo para guardar.
+     * null = no se guarda (invalido o vacio).
+     */
+    private function valorValido(string $clave, array $definicion, mixed $recibido): ?string
+    {
+        $texto = is_array($recibido) ? (string) reset($recibido) : (string) $recibido;
+
+        if (($definicion['tipo'] ?? '') === 'numero') {
+            $texto = trim($texto);
+
+            if (! is_numeric($texto)) {
+                return null;
+            }
+
+            $minimo = (int) ($definicion['min'] ?? 0);
+            $maximo = (int) ($definicion['max'] ?? PHP_INT_MAX);
+
+            return (string) max($minimo, min($maximo, (int) $texto));
+        }
+
+        if (($definicion['tipo'] ?? '') === 'seleccion') {
+            $texto = trim($texto);
+
+            if ($texto === '' || ! array_key_exists($texto, $this->opcionesDe($clave))) {
+                return null;
+            }
+
+            return $texto;
+        }
+
+        // lista
+        $permitidos = array_keys($definicion['opciones'] ?? []);
+        $recibidos = is_array($recibido) ? $recibido : [$recibido];
+
+        $limpios = [];
+        foreach ($recibidos as $valor) {
+            $valor = trim((string) $valor);
+            if ($valor !== '' && in_array($valor, $permitidos, true) && ! in_array($valor, $limpios, true)) {
+                $limpios[] = $valor;
+            }
+        }
+
+        // Una lista vacia dejaria el modulo sin importar nada: se mantiene lo
+        // que ya estaba en vez de aceptar un guardado que no trae nada.
+        if ($limpios === []) {
+            return null;
+        }
+
+        return implode(',', $limpios);
+    }
+
+    // ----------------------------------------------------------------- interno
 
     /**
      * Lee todas las opciones de una vez y las cachea para la peticion.
@@ -162,11 +305,17 @@ class OpcionesElevenLabs
 
         foreach (DB::table('elevenlabs_opciones')->get(['clave', 'valor']) as $fila) {
             $clave = (string) $fila->clave;
-            $partes = array_values(array_filter(array_map('trim', explode(',', (string) $fila->valor)), fn ($v) => $v !== ''));
+            $partes = array_values(array_filter(
+                array_map('trim', explode(',', (string) $fila->valor)),
+                fn ($v) => $v !== ''
+            ));
 
-            $permitidos = array_keys(self::DEFINICIONES[$clave]['opciones'] ?? []);
-            if ($permitidos !== []) {
-                $partes = array_values(array_intersect($partes, $permitidos));
+            // Solo las listas se filtran contra el dominio: un numero o un motivo
+            // de fin se respetan tal cual (si el motivo ya no existe, el pipeline
+            // lo deja en DESCONOCIDO y se ve en el lote).
+            $definicion = self::DEFINICIONES[$clave] ?? null;
+            if ($definicion !== null && $definicion['tipo'] === 'lista' && ! empty($definicion['opciones'])) {
+                $partes = array_values(array_intersect($partes, array_keys($definicion['opciones'])));
             }
 
             $valores[$clave] = $partes;

@@ -38,7 +38,7 @@ Estas son las que más van a cambiar con el tiempo.
 | `fecha_prometida` | `…dynamic_variables.fecha_carga_texto` | **fecha en texto natural** |
 | `audio_duracion` | `metadata.call_duration_secs` | número |
 | `costo` | `metadata.cost_fiat` | número |
-| `transportista` | `…dynamic_variables.operador_logistico` | — |
+| `transportista` | **vacío a propósito** (constante) — ver §2.1.3 | — |
 | `ia_result_comments_text` | `analysis.transcript_summary` | recorta a 255 |
 | `ia_result_delay_reason_desc` | `analysis.call_summary_title` | recorta a 255 |
 | `exitosa_segun_ia` | `analysis.call_successful` | **`veredicto_ia`** (`success` → `TRUE`, resto → `FALSE`) |
@@ -99,6 +99,98 @@ Cadenas sembradas (se mezclan los nombres de ElevenLabs con los de VAPI en `proc
 > La cadena también cubre **valores que no se pueden interpretar**: si `fecha_texto` no logra
 > convertir el texto, se pasa a la siguiente candidata en vez de guardar el texto crudo.
 
+### 2.1.3 `transportista`: ElevenLabs NO lo envía
+
+**Corrección del 2026-11-28.** La cadena configurada era
+`empresa_transporte` → `operador_logistico`, pero `empresa_transporte` **no existe** en ninguna
+llamada y `operador_logistico` es **el cliente** ("LOGISTICA MASTERS"), no la empresa de transporte.
+En la llamada real las únicas variables parecidas son:
+
+| variable | qué es en realidad |
+|---|---|
+| `carrier_name` | el nombre del **conductor** (`DUVAN GONZALO ABRIL CUERVO`) |
+| `transportista_identificado` | una **bandera** `true`/`false`, no un nombre |
+| `tipo_vehiculo` | `TRACTOMULA` |
+| `info_empresa` | la dirección de una planta |
+| `operador_logistico` / `empresas` | el cliente que contrata el viaje (mismo dato) |
+
+Con la cadena anterior, todas las llamadas quedaban colgadas de un TRT falso llamado
+"LOGISTICA MASTERS". Por eso la columna quedó como **constante vacía**: el transportista real
+viene del **Excel TRT** (`tmp_lotes_ref.trt`, por `ref`), que es la Etapa 5b, y no de la API.
+
+> Efecto en el pipeline: con el nombre vacío, `ImportController` deja `llamadas.trt_id = null` y
+> el reporte por transportista muestra **"SIN TRT"** en vez de atribuir la llamada al cliente.
+
+### 2.1.4 Formato del texto (2026-11-30)
+
+> **REGLA DEL SISTEMA: todo en MAYÚSCULAS y SIN TILDES.** `CONDUCTOR`, `JOSE`, `MIERCOLES`.
+> No es sólo de la transcripción: el histórico de VAPI cumple lo mismo (`origen`, `destino`, `ref`:
+> 0 tildes; `conductores.nombres`: 0 tildes en 2.609 filas), y el pipeline empareja nombres y frases
+> por texto, así que todo lo que escribe este módulo tiene que hablar igual.
+
+El normalizador vive en **`app/ElevenLabs/Texto.php`**:
+
+| método | qué hace |
+|---|---|
+| `sinTildes()` | `á é í ó ú ü ñ` (y sus mayúsculas) → `A E I O U U N`, con una tabla explícita |
+| `mayusculasSinTildes()` | lo anterior + `mb_strtoupper` |
+| `turnoLimpio()` | una línea, MAYÚSCULAS sin tildes, y **sin signos**: se conservan letras, números y espacios |
+
+> **¿Por qué una tabla y no `iconv`?** `iconv('UTF-8','ASCII//TRANSLIT')` está roto en este entorno:
+> convierte `mañana` en `ma~nana` y `sábado` en `s'abado`. Ya había pasado con el parser de fechas.
+
+Dónde se aplica:
+
+| pieza | qué usa |
+|---|---|
+| texto de cada turno (`mensajes_conten` y `mensajes.mensaje`) | `Texto::turnoLimpio()` |
+| transformaciones `texto`, `mayusculas` y `mayusculas_255` | `Texto::mayusculasSinTildes()` |
+| `analisis_transcripcion` | el analizador arma los fragmentos en mayúsculas y cierra con `Texto::mayusculasSinTildes()` |
+
+Efectos buscados y aceptados de `turnoLimpio()`:
+
+- Los separadores `//` y `:` **solo existen en el formato** (`//BOT: …`), así que ya no hace falta
+  sanearlos dentro del texto: es imposible que un mensaje parta un turno.
+- Turnos que solo eran puntuación (`"..."`, `"¿?"`) **se omiten** al quedar vacíos.
+- Un turno que solo ejecuta herramientas tampoco trae texto: se omite igual que antes.
+- El `:` de una hora (`"3:53"`) queda como `353`. **No afecta** la fecha prometida, que sale de
+  `dynamic_variables.fecha_carga_texto`, no de la transcripción.
+- `ñ` pasa a `N` (`mañana` → `MANANA`).
+- **El análisis de transcripción no cambia**: `AnalizadorTranscripcion::normalizar()` ya hacía lo
+  mismo antes de comparar frases. Verificado con los 5 fixtures: mismo `analisis_transcripcion` y
+  mismo `conductor_contesta_pero_no_habla`.
+
+> Ejemplo real: `¿Cómo estás?` → `COMO ESTAS`.
+
+### 2.1.5 Los análisis, también en MAYÚSCULAS (2026-11-30)
+
+Los tres textos de análisis se guardan en **MAYÚSCULAS**:
+
+| columna | cómo se pone en mayúsculas |
+|---|---|
+| `analisis_transcripcion` | `AnalizadorTranscripcion::sintaxis()` arma los fragmentos ya en mayúsculas (`HAY COLA`, `CARGA`, `ESPERANDO`, `+ TOLDANDO`, …) y cierra con `Texto::mayusculasSinTildes()` |
+| `ia_result_comments_text` | transformación **`mayusculas_255`**: `analysis.transcript_summary` en MAYÚSCULAS **sin tildes**, recortado a 255 |
+| `ia_result_delay_reason_desc` | la misma transformación `mayusculas_255` sobre `analysis.call_summary_title` |
+
+Antes las etiquetas del analizador salían mezcladas: `BUZON`, `NO HABLA` y `CUELGA` iban en
+mayúsculas, pero los fragmentos de `sintaxis()` se forzaban a minúsculas (`mb_strtolower`) y quedaban
+cosas como `'carga + '` o `'+ producto+ '`.
+
+`origen` y `destino` pasaron de `ninguna` a `texto`: salían como los manda la IA (`Malambo`,
+`Cartagena De Indias`) mientras el histórico está en mayúsculas, lo que habría roto la agrupación por
+origen/destino de los reportes.
+
+`analisis_audio` **no** se toca: no es un análisis de la IA, es la nota que escribe el revisor a mano
+en la pantalla de audio.
+
+Los datos que ya estaban guardados se normalizaron **una sola vez, a mano, en la base de trabajo**;
+**no** quedó migración para eso (regla del §11.2.1 del plan: no se tocan datos de lotes ya
+procesados; se usa Eliminar lote + reimportar).
+
+> **Ojo con la colación** si algún día se hace una consulta así: `col <> UPPER(col)` es
+> **insensible a mayúsculas** en `utf8mb4_*_ci`, o sea que no selecciona nada. Hay que comparar en
+> binario: `CAST(col AS BINARY) <> CAST(UPPER(col) AS BINARY)`.
+
 ### 2.1.2 Transformación `alfanumerico` (placas)
 
 Deja **solo A-Z y 0-9, en mayúsculas**. Quita acentos, comas, guiones, espacios y puntos.
@@ -153,7 +245,7 @@ Hoy el flujo de VAPI las manda vacías. Si alguna debe llevar un valor fijo, se 
 | `lote_id` | Se genera al crear el lote |
 | `vapi_id` | Es el `conversation_id`; por diseño va también ahí (§4.2 del plan) |
 | `llamada_tipo` | Sale del catálogo de asistentes (pestaña **Asistentes**) |
-| `mensajes_conten` | Se arma recorriendo `transcript[]` con los separadores del pipeline |
+| `mensajes_conten` | Se arma recorriendo `transcript[]` con los separadores del pipeline; el texto va en **MAYÚSCULAS y sin signos** (§2.1.4) |
 | `audio` | Es la ruta propia `route('elevenlabs.audio', id)`; el MP3 no se almacena |
 | `analisis_transcripcion` | Analizador de transcripción (port de `procesar_transcripcion.js`) |
 | `conductor_contesta_pero_no_habla` | Analizador de transcripción |

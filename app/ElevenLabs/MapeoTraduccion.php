@@ -16,13 +16,16 @@ class MapeoTraduccion
 {
     public const TRANSFORMACIONES = [
         'ninguna' => 'Sin transformar',
-        'texto' => 'Texto (recorta espacios)',
+        // Todas las de texto dejan el valor en MAYÚSCULAS y SIN TILDES, que es la
+        // convención del sistema (ver App\ElevenLabs\Texto).
+        'texto' => 'Texto (MAYÚSCULAS, sin tildes)',
         'numero' => 'Número',
         'telefono' => 'Teléfono (solo dígitos)',
         'segundos_a_ms' => 'Segundos → milisegundos',
-        'mayusculas' => 'MAYÚSCULAS',
+        'mayusculas' => 'MAYÚSCULAS sin tildes',
         'minusculas' => 'minúsculas',
         'truncar_255' => 'Recortar a 255',
+        'mayusculas_255' => 'MAYÚSCULAS sin tildes y recortar a 255',
         'json' => 'JSON compacto',
         'fecha_texto' => 'Fecha en texto natural → dd/mm/aaaa HH:mm',
         'veredicto_ia' => 'Veredicto de la IA (success → TRUE, resto → FALSE)',

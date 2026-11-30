@@ -87,18 +87,29 @@ class MensajesTranscripcion
     }
 
     /**
-     * Deja el texto apto para el formato: sin saltos de linea (rompen el `//`),
-     * sin el separador de turno y sin el separador rol/texto al inicio.
+     * Deja el texto apto para el formato y para el análisis: una sola línea, en
+     * MAYÚSCULAS, SIN TILDES y sin signos.
+     *
+     * REGLA DEL SISTEMA (2026-11-30, la definió el usuario dos veces)
+     * Todo va en **MAYÚSCULAS y SIN TILDES**: `COMO ESTAS`, no `CÓMO ESTÁS`. No es
+     * sólo estético: `conductores.nombres` no tiene ni una tilde en 2.609 filas y
+     * el pipeline empareja nombres y frases por texto, así que la transcripción
+     * tiene que hablar el mismo idioma.
+     *
+     * POR QUÉ SE QUITAN LOS SIGNOS
+     * Los puntos, comas, `¿?`, `¡!`, `;` y comillas sólo estorban: cortan frases y
+     * ensucian la comparación del analizador.
+     *
+     * Se conservan **letras (ya sin tildes), números y espacios**. Eso se lleva
+     * también `//` y `:` del texto, que son los separadores del formato, así que
+     * queda imposible que un mensaje parta un turno.
+     *
+     * OJO: el `:` de "3:53" desaparece ("353"). En esta cuenta las fechas vienen
+     * en `dynamic_variables.fecha_carga_texto`, no de la transcripción, así que no
+     * afecta la fecha prometida.
      */
     private function limpiarTexto(string $texto): string
     {
-        $texto = str_replace(["\r\n", "\r", "\n", "\t"], ' ', $texto);
-        $texto = preg_replace('/\s+/', ' ', $texto) ?? $texto;
-
-        // `//` es el separador de turnos: dos barras dentro de un mensaje
-        // partirian el turno en dos y el pipeline descartaria el trozo suelto.
-        $texto = str_replace('//', '/ /', $texto);
-
-        return trim($texto);
+        return Texto::turnoLimpio($texto);
     }
 }

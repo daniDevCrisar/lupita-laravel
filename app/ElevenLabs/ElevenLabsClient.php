@@ -191,12 +191,20 @@ class ElevenLabsClient
     /**
      * El id entra en la URL: solo se aceptan los caracteres que usa ElevenLabs
      * para no permitir que un valor manipulado cambie el path.
+     *
+     * SE PASA A MINUSCULAS (2026-11-30)
+     * En el sistema los ids se guardan en MAYUSCULAS (`llamadas.vapi_id`,
+     * `el_id`), igual que los de VAPI, pero la API de ElevenLabs es **sensible a
+     * mayusculas**: pedir `CONV_...` devuelve "Document with id ... not found".
+     * Los ids de ElevenLabs son siempre `conv_` + minusculas, asi que bajar a
+     * minusculas aqui restituye el original y permite usar el id guardado en
+     * cualquier lado (audio, detalle, rehacer mensajes).
      */
     private function validarId(string $conversationId): string
     {
-        $id = trim($conversationId);
+        $id = mb_strtolower(trim($conversationId));
 
-        if ($id === '' || ! preg_match('/^[A-Za-z0-9_-]{8,64}$/', $id)) {
+        if ($id === '' || ! preg_match('/^[a-z0-9_-]{8,64}$/', $id)) {
             throw new ElevenLabsException('conversation_id invalido', 400, 'id_invalido');
         }
 

@@ -519,29 +519,81 @@ try {
 
     const estados = opcionesCatalogo.find((o) => o.clave === 'estados_a_importar');
     afirmar(Boolean(estados), 'falta la opcion estados_a_importar');
-    afirmar(estados && estados.opciones && Object.keys(estados.opciones).length === 3,
-        'la politica debe ofrecer los 3 estados reales de ElevenLabs (done/initiated/failed)');
-    afirmar(estados && estados.valores.indexOf('done') !== -1 && estados.valores.indexOf('failed') !== -1,
-        'por defecto deben entrar done y failed');
-    afirmar(estados && estados.valores.indexOf('initiated') === -1,
-        'initiated no deberia entrar por defecto (no tiene transcripcion todavia)');
+    afirmar(estados && estados.opciones && Object.keys(estados.opciones).length === 5,
+        'la politica debe ofrecer los 5 estados reales de la API '
+        + '(initiated/in-progress/processing/done/failed)');
+    afirmar(estados && estados.opciones && estados.opciones['in-progress'] !== undefined,
+        'falta el estado in-progress en la lista de estados');
+
+    // La regla de llamadas vencidas
+    const minutos = opcionesCatalogo.find((o) => o.clave === 'minutos_para_vencer');
+    const vencen = opcionesCatalogo.find((o) => o.clave === 'estados_que_vencen');
+    const motivo = opcionesCatalogo.find((o) => o.clave === 'motivo_vencida');
+
+    afirmar(Boolean(minutos), 'falta la opcion minutos_para_vencer');
+    afirmar(minutos && minutos.tipo === 'numero', 'los minutos deberian dibujarse como numero');
+    // 0 es un valor valido (desactiva la regla): no se exige que sea > 0, solo que
+    // sea un numero y que este dentro del rango que ofrece la pantalla.
+    afirmar(minutos && Number.isFinite(Number(minutos.valor_texto)),
+        'los minutos deberian ser un numero, es: ' + (minutos && minutos.valor_texto));
+    afirmar(minutos && Number(minutos.valor_texto) >= Number(minutos.min)
+        && Number(minutos.valor_texto) <= Number(minutos.max),
+        'los minutos estan fuera del rango ofrecido (' + (minutos && minutos.valor_texto) + ')');
+
+    afirmar(Boolean(vencen), 'falta la opcion estados_que_vencen');
+    afirmar(vencen && Object.keys(vencen.opciones || {}).length === 3,
+        'los estados que vencen deberian ofrecer initiated, in-progress y processing');
+
+    afirmar(Boolean(motivo), 'falta la opcion motivo_vencida');
+    afirmar(motivo && motivo.tipo === 'seleccion', 'el motivo deberia dibujarse como desplegable');
+    afirmar(motivo && Object.keys(motivo.opciones || {}).length > 1,
+        'el desplegable del motivo deberia traer las razones reales');
+    afirmar(motivo && motivo.opciones[motivo.valor_texto] !== undefined,
+        'el motivo guardado no esta entre las razones ofrecidas: ' + (motivo && motivo.valor_texto));
 
     api.renderPolitica();
     const htmlPolitica = elementos['politica_cuerpo'].innerHTML;
 
-    afirmar((htmlPolitica.match(/in-politica/g) || []).length === 3,
-        'la pestana Politica no pinta una casilla por estado');
-    afirmar(/value="done"[^>]*checked|checked[^>]*value="done"/.test(htmlPolitica),
-        'done deberia aparecer marcado');
-    afirmar(/value="failed"[^>]*checked|checked[^>]*value="failed"/.test(htmlPolitica),
-        'failed deberia aparecer marcado');
-    afirmar(!/value="initiated"[^>]*checked|checked[^>]*value="initiated"/.test(htmlPolitica),
-        'initiated NO deberia aparecer marcado');
+    afirmar((htmlPolitica.match(/class="form-check-input in-politica"/g) || []).length === 8,
+        'la pestana Politica deberia pintar 5 casillas de estados + 3 de vencimiento (pinta '
+        + (htmlPolitica.match(/class="form-check-input in-politica"/g) || []).length + ')');
+
+    /**
+     * Las casillas tienen que reflejar EXACTAMENTE lo guardado, sea cual sea la
+     * configuracion (la cambia el usuario desde la pantalla: no se puede dar por
+     * sentado un valor por defecto).
+     */
+    const idCasilla = (clave, valor) => 'pol_' + clave + '_' + valor.replace(/[^a-z0-9]/gi, '_');
+    const estaMarcada = (clave, valor) => new RegExp('id="' + idCasilla(clave, valor) + '"[^>]*checked').test(htmlPolitica);
+
+    [estados, vencen].forEach((opcion) => {
+        if (!opcion) return;
+        const guardados = opcion.valores || [];
+        Object.keys(opcion.opciones || {}).forEach((valor) => {
+            const deberia = guardados.indexOf(valor) !== -1;
+            afirmar(estaMarcada(opcion.clave, valor) === deberia,
+                'la casilla ' + opcion.clave + ' / ' + valor + ' no refleja lo guardado'
+                + ' (deberia estar ' + (deberia ? 'marcada' : 'vacia') + ')');
+        });
+    });
+
+    // El valor del numero y del desplegable tiene que ser el guardado
+    afirmar(new RegExp('in-politica-numero"[^>]*value="' + minutos.valor_texto + '"|value="' + minutos.valor_texto + '"[^>]*min=').test(htmlPolitica)
+        || htmlPolitica.indexOf('value="' + minutos.valor_texto + '"') !== -1,
+        'el campo de minutos no muestra el valor guardado (' + minutos.valor_texto + ')');
+    afirmar(new RegExp('value="' + motivo.valor_texto + '"[^>]*selected').test(htmlPolitica),
+        'el desplegable del motivo no muestra el valor guardado (' + motivo.valor_texto + ')');
+    // Las casillas se identifican por id para no confundir los dos grupos que
+    // comparten estados: «estados que entran» y «estados que vencen».
+    afirmar(/in-politica-numero/.test(htmlPolitica),
+        'la pestana Politica no pinta el campo de minutos');
+    afirmar(/in-politica-seleccion[\s\S]*<option/.test(htmlPolitica),
+        'la pestana Politica no pinta el desplegable del motivo de fin');
     afirmar(htmlPolitica.indexOf('Estados que entran al lote') !== -1,
         'la pestana Politica no muestra la etiqueta de la opcion');
     afirmar(!/undefined|NaN|\[object Object\]/.test(htmlPolitica), 'Politica tiene undefined/NaN');
 
-    // leerOpcionesDeTabla se lee del DOM: se simula lo que dejo marcado el usuario
+    // leerOpcionesDeTabla se lee del DOM: se simulan los tres tipos de control
     const querySelectorAllOriginal = documento.querySelectorAll;
     documento.querySelectorAll = (selector) => {
         if (selector === '#politica_cuerpo .in-politica') {
@@ -549,7 +601,15 @@ try {
                 { dataset: { clave: 'estados_a_importar' }, value: 'done', checked: true },
                 { dataset: { clave: 'estados_a_importar' }, value: 'initiated', checked: false },
                 { dataset: { clave: 'estados_a_importar' }, value: 'failed', checked: true },
+                { dataset: { clave: 'estados_que_vencen' }, value: 'initiated', checked: true },
+                { dataset: { clave: 'estados_que_vencen' }, value: 'in-progress', checked: true },
             ];
+        }
+        if (selector === '#politica_cuerpo .in-politica-numero') {
+            return [{ dataset: { clave: 'minutos_para_vencer' }, value: '45' }];
+        }
+        if (selector === '#politica_cuerpo .in-politica-seleccion') {
+            return [{ dataset: { clave: 'motivo_vencida' }, value: 'EXCEEDED-MAX-DURATION' }];
         }
 
         return [];
@@ -560,9 +620,17 @@ try {
     afirmar(leidas.estados_a_importar && leidas.estados_a_importar.join(',') === 'done,failed',
         'leerOpcionesDeTabla no arma {clave: [valores]} con las marcadas ('
         + JSON.stringify(leidas) + ')');
+    afirmar(leidas.estados_que_vencen && leidas.estados_que_vencen.join(',') === 'initiated,in-progress',
+        'leerOpcionesDeTabla no lee las casillas de vencimiento (' + JSON.stringify(leidas) + ')');
+    afirmar(leidas.minutos_para_vencer === '45',
+        'leerOpcionesDeTabla no lee el numero de minutos (' + JSON.stringify(leidas) + ')');
+    afirmar(leidas.motivo_vencida === 'EXCEEDED-MAX-DURATION',
+        'leerOpcionesDeTabla no lee el desplegable del motivo (' + JSON.stringify(leidas) + ')');
 
     console.log('  politica: ' + opcionesCatalogo.length + ' opcion(es), estados marcados='
-        + (estados ? estados.valores.join(',') : '—'));
+        + (estados ? estados.valores.join(',') : '—')
+        + ', vencen=' + (vencen ? vencen.valores.join(',') : '—')
+        + ', minutos=' + (minutos ? minutos.valor_texto : '—'));
 
 } catch (e) {
     falla('cargarMapeo revienta -> ' + e.message + '\n' + e.stack);

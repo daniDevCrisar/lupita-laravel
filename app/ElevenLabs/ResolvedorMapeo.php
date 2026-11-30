@@ -195,6 +195,12 @@ class ResolvedorMapeo
     private function calculados(array $detalle): array
     {
         $id = (string) ($detalle['conversation_id'] ?? '');
+
+        // La llave del sistema va en MAYUSCULAS, igual que los ids de VAPI
+        // (`01A1DB49-...`). La API de ElevenLabs es sensible a mayusculas, asi que
+        // el cliente baja el id a minusculas antes de pedirlo (validarId()).
+        $idSistema = mb_strtoupper($id);
+
         $transcript = is_array($detalle['transcript'] ?? null) ? $detalle['transcript'] : [];
 
         $mensajesConten = $this->mensajes->construir($transcript);
@@ -211,11 +217,11 @@ class ResolvedorMapeo
 
         return [
             'vapi_id' => [
-                'valor' => $id,
-                'nota' => 'Es el conversation_id de ElevenLabs (llave de llamadas, mensajes y scoring)',
+                'valor' => $idSistema,
+                'nota' => 'Es el conversation_id de ElevenLabs en MAYUSCULAS (llave de llamadas, mensajes y scoring)',
             ],
             'audio' => [
-                'valor' => $id !== '' ? route('elevenlabs.audio', ['conversation_id' => $id]) : '',
+                'valor' => $idSistema !== '' ? route('elevenlabs.audio', ['conversation_id' => $idSistema]) : '',
                 'nota' => 'Link propio: el MP3 lo sirve este backend, no se almacena',
             ],
             'mensajes_conten' => [
@@ -437,12 +443,19 @@ class ResolvedorMapeo
         $texto = trim((string) $valor);
 
         return match ($transformacion) {
+            // REGLA DEL SISTEMA (2026-11-30): todo el texto va en MAYUSCULAS y SIN
+            // TILDES. El historico de VAPI cumple: `origen`, `destino`, `ref` y
+            // `conductores.nombres` tienen 0 tildes y estan en mayusculas.
+            'texto' => Texto::mayusculasSinTildes($texto),
             'numero' => is_numeric($texto) ? (string) (0 + $texto) : $texto,
             'telefono' => preg_replace('/[^0-9]/', '', $texto) ?? '',
             'segundos_a_ms' => is_numeric($texto) ? (string) ((int) $texto * 1000) : $texto,
-            'mayusculas' => mb_strtoupper($texto),
+            'mayusculas' => Texto::mayusculasSinTildes($texto),
             'minusculas' => mb_strtolower($texto),
             'truncar_255' => mb_substr($texto, 0, 255),
+            // Analisis que llega de la IA en minusculas o mezclado: se guarda en
+            // MAYUSCULAS, SIN TILDES y recortado a 255, que es el ancho de la columna.
+            'mayusculas_255' => mb_substr(Texto::mayusculasSinTildes($texto), 0, 255),
             'json' => json_encode($valor, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
             'fecha_texto' => FechaTexto::parsear($texto, (int) ($contexto['anio'] ?? (int) date('Y'))) ?? '',
 

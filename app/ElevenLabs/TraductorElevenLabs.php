@@ -4,6 +4,7 @@ namespace App\ElevenLabs;
 
 use App\Database\DBColumns;
 use App\Database\DBCore;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -85,7 +86,92 @@ class TraductorElevenLabs
             }
         }
 
+        // Llamada que se quedo colgada (tipicamente `initiated` para siempre): se
+        // importa, pero marcada como error. El motivo de fin se puede configurar y
+        // por defecto es el de "error de conexion", que ademas hace que el pipeline
+        // deje `error_origen = 2`.
+        $vencida = $this->vencimiento($detalle);
+
+        if ($vencida !== null) {
+            $fila['error_tecnico_llamada'] = '1';
+
+            if ($vencida['motivo'] !== '') {
+                $fila['razon_finalizacion'] = $vencida['motivo'];
+            }
+
+            $this->notas[] = $this->mensajeVencida($vencida);
+        }
+
         return $fila;
+    }
+
+    /** Texto único para no repetir el aviso en la previsualización. */
+    private function mensajeVencida(array $vencida): string
+    {
+        return sprintf(
+            'Vencida: la llamada está en «%s» desde hace %d min (límite %d) → entra al lote marcada como error (%s)',
+            $vencida['estado'],
+            $vencida['minutos'],
+            $vencida['limite'],
+            $vencida['motivo']
+        );
+    }
+
+    /**
+     * ¿La llamada lleva demasiado tiempo en un estado que no cierra?
+     *
+     * El problema real (medido el 2026-11-28): de 935 llamadas en 14 días, **350
+     * se quedaron en `initiated`** con duración 0 y 0 mensajes. ElevenLabs no las
+     * pasa a `failed`: quedan ahí para siempre, y con la política anterior se
+     * descartaban en silencio.
+     *
+     * LA REGLA
+     * Si el `status` está en «Estados que pueden quedar vencidos» y pasaron más de
+     * «Minutos para dar por vencida» desde `metadata.start_time_unix_secs`, la
+     * llamada entra al lote marcada como error.
+     *
+     * `$ahora` se puede pasar para las pruebas; en producción es `now()`.
+     *
+     * @return array{estado: string, minutos: int, limite: int, motivo: string}|null
+     *                                                                               null si no está vencida
+     */
+    public function vencimiento(array $detalle, ?Carbon $ahora = null): ?array
+    {
+        $limite = $this->opciones->minutosParaVencer();
+
+        if ($limite <= 0) {
+            return null; // regla desactivada
+        }
+
+        $estado = trim((string) ($detalle['status'] ?? ''));
+
+        if ($estado === '' || ! in_array($estado, $this->opciones->estadosQueVencen(), true)) {
+            return null;
+        }
+
+        // Si el estado ya entra por la política normal, no hace falta la regla: la
+        // llamada se importa igual y marcarla como error sería mentir.
+        if ($this->opciones->estadoEsImportable($estado)) {
+            return null;
+        }
+
+        $inicio = $detalle['metadata']['start_time_unix_secs'] ?? null;
+        if (! is_numeric($inicio) || (int) $inicio <= 0) {
+            return null; // sin hora de inicio no se puede medir
+        }
+
+        $minutos = (int) floor(((($ahora ?? Carbon::now())->timestamp) - (int) $inicio) / 60);
+
+        if ($minutos <= $limite) {
+            return null;
+        }
+
+        return [
+            'estado' => $estado,
+            'minutos' => $minutos,
+            'limite' => $limite,
+            'motivo' => $this->opciones->motivoVencida(),
+        ];
     }
 
     /**
@@ -142,8 +228,18 @@ class TraductorElevenLabs
         // (tabla `elevenlabs_opciones`). Por defecto entran `done` y `failed`:
         // `initiated` es una conversacion que aun no termina, sin transcripcion
         // ni analisis, y volveria a aparecer despues como `done`.
-        if (! $this->opciones->estadoEsImportable($detalle['status'] ?? null)) {
+        //
+        // Excepcion: una llamada que lleva demasiado tiempo sin cerrar (ver
+        // `vencimiento()`) entra igual, marcada como error. Sin esto, las 350
+        // llamadas que ElevenLabs deja en `initiated` para siempre se perdian.
+        $vencida = $this->vencimiento($detalle);
+
+        if (! $this->opciones->estadoEsImportable($detalle['status'] ?? null) && $vencida === null) {
             $motivos[] = 'estado_no_final';
+        }
+
+        if ($vencida !== null) {
+            $avisos[] = $this->mensajeVencida($vencida);
         }
 
         // Sin conductor el pipeline NO importa la llamada. Sigue pendiente la

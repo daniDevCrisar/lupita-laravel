@@ -255,15 +255,23 @@ class DBTmpLotes
         $sql_llamadas="DELETE FROM llamadas WHERE lote_id=?;";
         $sql_tmp_det ="DELETE FROM tmp_lotes_det WHERE lote_id=?;";
 
+        // Los mensajes de esas llamadas tambien se van. Antes quedaban huerfanos:
+        // al reimportar el mismo rango `guardar_mensajes` volvia a insertarlos y la
+        // conversacion aparecia duplicada (2026-11-30).
+        $sql_mensajes="DELETE m FROM mensajes m INNER JOIN llamadas l ON l.vapi_id = m.vapi_id WHERE l.lote_id=?;";
+
         $sql_tmp="update tmp_lotes set
                      procesado=2,
                      comentario= CONCAT(comentario, CHAR(10), ?)
                  where lote_id=?;";
 
+        $result['mensajes']= DB::delete($sql_mensajes, [$id]);
         $result['llamadas']= DB::delete($sql_llamadas, [$id]);
         $result['tmp_det']= DB::delete($sql_tmp_det, [$id]);
 
-        $comentario = 'Llamadas Eliminadas: ' . $result['llamadas'] . ' ,Temporales: ' . $result['tmp_det'];
+        $comentario = 'Llamadas Eliminadas: ' . $result['llamadas']
+            . ' ,Temporales: ' . $result['tmp_det']
+            . ' ,Mensajes: ' . $result['mensajes'];
         $result['tmp']= DB::update($sql_tmp, [$comentario,$id]);
 
         return $comentario;

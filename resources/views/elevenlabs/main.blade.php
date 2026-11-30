@@ -660,8 +660,12 @@
 
                             <div class="alert alert-warning py-2 small mb-0 mt-2">
                                 <i class="bi bi-exclamation-triangle"></i>
-                                Ojo con <strong>initiated</strong>: son conversaciones que todavía no
-                                terminaron, así que entrarían al lote sin transcripción ni análisis.
+                                <strong>Llamadas vencidas.</strong> ElevenLabs deja en
+                                <code>initiated</code> las llamadas que nunca se conectaron (no las pasa a
+                                <code>failed</code>). Las que superan los minutos configurados
+                                <strong>entran al lote marcadas como error</strong>
+                                (<code>error_tecnico_llamada = 1</code> y el motivo de fin elegido).
+                                Pon <strong>0</strong> en los minutos para desactivar la regla.
                             </div>
                         </div>
 
@@ -2650,30 +2654,60 @@
 
                 contenedor.innerHTML = catalogoOpciones.map((opcion) => {
                     const valores = opcion.valores || [];
-                    const casillas = Object.entries(opcion.opciones || {}).map(([valor, etiqueta]) => {
-                        const id = 'pol_' + opcion.clave + '_' + valor;
-                        return `<div class="form-check">
-                            <input class="form-check-input in-politica" type="checkbox" id="${esc(id)}"
-                                   data-clave="${esc(opcion.clave)}" value="${esc(valor)}"
-                                   ${valores.includes(valor) ? 'checked' : ''}
-                                   ${PUEDE_EDITAR ? '' : 'disabled'}>
-                            <label class="form-check-label small" for="${esc(id)}">${esc(etiqueta)}</label>
+                    const deshabilitado = PUEDE_EDITAR ? '' : ' disabled';
+
+                    let control = '';
+
+                    if (opcion.tipo === 'numero') {
+                        // 0 = regla desactivada. El tope lo pone el servidor.
+                        control = `<div class="d-flex align-items-center gap-2">
+                            <input type="number" class="form-control form-control-sm in-politica-numero"
+                                   style="max-width:130px;" data-clave="${esc(opcion.clave)}"
+                                   value="${esc(opcion.valor_texto)}"
+                                   min="${esc(opcion.min === null ? 0 : opcion.min)}"
+                                   max="${esc(opcion.max === null ? 10080 : opcion.max)}"
+                                   step="1"${deshabilitado}>
+                            <span class="text-muted small">minutos</span>
                         </div>`;
-                    }).join('');
+                    } else if (opcion.tipo === 'seleccion') {
+                        // Lista que sale de otra tabla (razones_finalizacion)
+                        const opciones = Object.entries(opcion.opciones || {}).map(([valor, etiqueta]) =>
+                            `<option value="${esc(valor)}"${valor === opcion.valor_texto ? ' selected' : ''}>${esc(etiqueta)}</option>`
+                        ).join('');
+
+                        control = `<select class="form-select form-select-sm in-politica-seleccion"
+                                           style="max-width:480px;" data-clave="${esc(opcion.clave)}"${deshabilitado}>
+                            ${opciones}
+                        </select>`;
+                    } else {
+                        control = Object.entries(opcion.opciones || {}).map(([valor, etiqueta]) => {
+                            const id = 'pol_' + opcion.clave + '_' + valor.replace(/[^a-z0-9]/gi, '_');
+                            return `<div class="form-check">
+                                <input class="form-check-input in-politica" type="checkbox" id="${esc(id)}"
+                                       data-clave="${esc(opcion.clave)}" value="${esc(valor)}"
+                                       ${valores.includes(valor) ? 'checked' : ''}${deshabilitado}>
+                                <label class="form-check-label small" for="${esc(id)}">${esc(etiqueta)}</label>
+                            </div>`;
+                        }).join('');
+                    }
 
                     return `<div class="mb-2">
                         <div class="fw-semibold small mb-1">${esc(opcion.etiqueta)}</div>
-                        ${casillas}
+                        ${control}
                         ${opcion.ayuda ? `<div class="text-muted small mt-1">${esc(opcion.ayuda)}</div>` : ''}
                     </div>`;
                 }).join('');
             }
 
             /**
-             * Lee las casillas de la pestaña Politica como { clave: [valores] }.
+             * Lee los controles de la pestaña Politica.
+             *
+             * Devuelve { clave: [valores] } para las casillas y { clave: "valor" }
+             * para el numero y el desplegable: el servidor sabe que forma espera
+             * cada opcion.
              *
              * Se leen del DOM (no de catalogoOpciones) para que el guardado mande lo
-             * que el usuario dejo marcado y no lo que vino del servidor.
+             * que el usuario dejo puesto y no lo que vino del servidor.
              */
             function leerOpcionesDeTabla() {
                 const opciones = {};
@@ -2682,6 +2716,14 @@
                     const clave = casilla.dataset.clave;
                     if (!opciones[clave]) opciones[clave] = [];
                     if (casilla.checked) opciones[clave].push(casilla.value);
+                });
+
+                document.querySelectorAll('#politica_cuerpo .in-politica-numero').forEach((campo) => {
+                    opciones[campo.dataset.clave] = campo.value;
+                });
+
+                document.querySelectorAll('#politica_cuerpo .in-politica-seleccion').forEach((select) => {
+                    opciones[select.dataset.clave] = select.value;
                 });
 
                 return opciones;

@@ -61,8 +61,22 @@ se puede armar desde `main` sin hardcodear ids.
 
 ### 2.3 Estados y motivos de fin (distintos a lo que dice el documento)
 
-- `status`: **`done` 86 / `initiated` 6 / `failed` 8** — el documento decía `done`/`in-progress`;
-  **`in-progress` no apareció** y sí `initiated` y `failed`.
+- `status`: **`done` 86 / `initiated` 6 / `failed` 8** en la primera muestra (78 llamadas).
+  Repetido el **2026-11-28** sobre 14 días y 935 llamadas: **`done` 568 / `initiated` 350 /
+  `failed` 17**. El documento decía `done`/`in-progress`.
+- **El enum real de la API tiene CINCO valores** (confirmado en la
+  [documentación oficial](https://elevenlabs.io/docs/api-reference/conversations/get.md)):
+  `initiated`, `in-progress`, `processing`, `done`, `failed`.
+  - `in-progress` es la llamada **en curso** y `processing` la que acaba de terminar (análisis
+    posterior). Ninguna apareció en las mediciones: 0 en las 935 llamadas de 14 días, y tres
+    barridos de los últimos 45 minutos dieron `initiated` 5 + `done` 1. Son ventanas de
+    segundos (una llamada media dura ~1 minuto), así que no verlas es cuestión de suerte del
+    muestreo, **no** de que no existan.
+  - **`initiated` NO es "en curso": es "nunca se conectó"**. Las 350 tienen
+    `call_duration_secs = 0` y `message_count = 0`, y siguen así días después. ElevenLabs
+    **no las pasa a `failed`**: se quedan ahí para siempre. Ese es el problema real (§11.2.g).
+  - El importador viejo de JSON ya las trataba distinto: `public/js/import/json/procesar_json.js`
+    **salta** las `in-progress` ("si funciona terminar iteracion si llamada esta en progress").
 - `direction` (existe en el listado, el documento no lo pone): **`outbound` 72 / `inbound` 28**.
 - `termination_reason` real:
 
@@ -326,7 +340,7 @@ Este es el corazón del módulo. El orden y los nombres de columnas están fijad
 | `entro_llamada` | `call_result`/`termination_reason` | misma lógica que el JS |
 | `razon_finalizacion` | `MapaRazones[...]` | ⚠️ **D11** mapa nuevo |
 | `razon_finalizacion_espanol` | traducción | no se usa al importar |
-| `transportista` | `dynamic_variables.operador_logistico` | VAPI lo dejaba `''` → **D10** |
+| `transportista` | **vacío a propósito** | ElevenLabs NO lo envía: `operador_logistico` es el cliente, no la empresa de transporte. Ver §11.2 h. El TRT real sale de `tmp_lotes_ref.trt` (Etapa 5b) |
 | `ia_result_comments_text` | `analysis.transcript_summary` | varchar(255): truncar; descartar `"Summary couldn't be generated…"` |
 | `ia_result_delay_reason_desc` | `analysis.data_collection_results` (si existe) | |
 | `analisis_transcripcion` | `AnalizadorTranscripcion::sintaxis()` | port del JS |
@@ -981,6 +995,300 @@ El arnés pasó a **341** verificaciones: además de lo anterior, ahora comprueb
 regla guarda un valor fuera del dominio de su columna»* y que ninguna columna `tinyint` vuelva a
 ofrecer `true`/`false`.
 
+#### g) Llamadas vencidas: las que se quedan en `initiated` (2026-11-28)
+
+> «hay llamadas con initiated q nunca cambian de estado, entonces vamos agregar una nueva
+> condicional en equivalencias - politica: las llamadas con initiated q tienen una diferencia mayor
+> en minutos al tiempo configurado se procesan y se marcan como error en el sistema» — el usuario.
+
+**El problema, medido.** En 14 días hubo **935** llamadas: `done` 568, **`initiated` 350**,
+`failed` 17. Las 350 `initiated` tienen **`call_duration_secs = 0` y `message_count = 0`**: son
+llamadas que nunca se conectaron. ElevenLabs **no las pasa a `failed`**; se quedan en `initiated`
+para siempre (había algunas de 11 días). Con la política anterior se descartaban en silencio, así que
+ese intento de llamada no existía para el sistema.
+
+**La regla.** Si el `status` está entre los «estados que pueden quedar vencidos» y pasaron **más
+minutos** que el configurado desde `metadata.start_time_unix_secs`, la llamada:
+
+1. **entra al lote** aunque su estado no esté en «estados que entran al lote» (el motivo
+   `estado_no_final` deja de aplicar), y
+2. **queda marcada como error**: `error_tecnico_llamada = 1` y
+   `razon_finalizacion = motivo_vencida` (por defecto `TWILIO-FAILED-TO-CONNECT-CALL`,
+   «Error de conexión»). Ese motivo además hace que el pipeline deje **`error_origen = 2`**
+   automáticamente (`DBTmpLlamadas` línea 112).
+
+Se configura en **Equivalencias → Política** (tres filas nuevas en `elevenlabs_opciones`, migración
+`2026_11_28_100000_opciones_de_llamadas_vencidas`):
+
+| opción | por defecto | para qué |
+|---|---|---|
+| `minutos_para_vencer` | `60` | minutos de gracia; **`0` desactiva la regla** |
+| `estados_que_vencen` | `initiated` | a qué estados aplica (`initiated`, `in-progress`, `processing`) |
+| `motivo_vencida` | `TWILIO-FAILED-TO-CONNECT-CALL` | motivo de fin; se elige de `razones_finalizacion` |
+
+Decisiones que vale la pena dejar escritas:
+
+- **Si el estado ya entra al lote, la regla no hace nada.** Marcarla como error cuando se iba a
+  importar igual sería mentir. Por eso, si mañana alguien marca `initiated` en «estados que entran»,
+  la regla de vencidas deja de aplicarse sola.
+- **`in-progress` no vence por defecto.** Es una llamada EN CURSO: importarla y marcarla como error
+  mientras se está grabando sería un error. Queda como opción por si alguna se queda colgada.
+- **Sin hora de inicio no se mide**: la llamada sigue con la política normal.
+- El aviso de la previsualización dice el estado, los minutos y el límite exactos, para que se vea
+  por qué entra.
+
+**Dónde vive el código.**
+
+| pieza | qué hace |
+|---|---|
+| `OpcionesElevenLabs` | ahora soporta tres tipos de opción: `lista` (casillas), `numero` y `seleccion` (desplegable de otra tabla); valida dominio y rango al guardar |
+| `TraductorElevenLabs::vencimiento()` | decide si está vencida; recibe el reloj para poder probarla |
+| `TraductorElevenLabs::fila()` | aplica `error_tecnico_llamada = 1` y el motivo |
+| `TraductorElevenLabs::evaluar()` | no la descarta por estado y devuelve el aviso |
+| `main.blade.php` (pestaña Política) | pinta casillas, campo de minutos y desplegable de motivos |
+
+**Impacto con los datos de hoy** (14 días, 935 llamadas):
+
+| | n |
+|---|---|
+| `initiated` totales | 350 |
+| de un asistente que **sí** entra al lote (6 asistentes activos) | **339** |
+| de un asistente que no entra (Camila, ChatBot, etc.) | 11 |
+
+Con el límite en 60 minutos, esas 339 serían candidatas a entrar marcadas como error la próxima vez
+que se importe un rango que las cubra. Igual siguen sujetas a las demás reglas: si no tienen
+conductor, el motivo `sin_conductor` las deja fuera (en las 4 que probé sí se resolvió el conductor).
+
+**Cómo se comprobó**
+
+| prueba | resultado |
+|---|---|
+| `_tmp_prueba_vencidas.php` (edad controlada sobre el fixture real) | 40 comprobaciones ok: 10 min no vence, 61 min sí, `done`/`failed` nunca vencen, `in-progress` tampoco por defecto, sin hora de inicio no se mide, `0` minutos desactiva, y las validaciones de `guardar()` (tope 10080, negativos a 0, motivo inexistente se descarta) |
+| misma prueba con la llamada real `conv_7401m8hsxj2nebbrxv1qesbaad79` | hoy (17 min) → **NO entra**, `error_tecnico_llamada = ''`; con la hora desplazada 5 h → **SÍ entra**, `error_tecnico_llamada = 1`, `razon_finalizacion = TWILIO-FAILED-TO-CONNECT-CALL` |
+| arnés JS | **359 verificaciones** (antes 341): 5 estados en la lista, campo de minutos, desplegable con las razones reales y lectura de los tres tipos de control |
+| control negativo | con `minutos_para_vencer = 0` el arnés **falla** como debe («los minutos por defecto deberían estar activos»); restaurado a 60 |
+
+#### h) Dónde se procesa el `transportista` (y por qué salía mal) — 2026-11-28
+
+**Dónde está, clase por clase.** El transportista **no** lo procesa el módulo de ElevenLabs: lo
+resuelve el pipeline del lote, en este orden:
+
+| # | dónde | qué hace |
+|---|---|---|
+| 1 | `app/Http/Controllers/ImportController.php:124` | `DBTmpLotes::obtenerTransportistasDuplicados($lote_id)` → saca los `transportista` distintos del lote (`SELECT DISTINCT … FROM tmp_lotes_det`, con `ruc` fijo en `''`) |
+| 2 | `app/Http/Controllers/ImportController.php:157-170` | por cada nombre: `DBTrts::sp_insertar_o_obtener_trts($item)` → crea o encuentra la fila en `trts` y devuelve su `id` (**`trts.nombres`**). Nombre vacío ⇒ `id_trt = null` |
+| 3 | `app/Database/DBTrts.php:21` | `sp_insertar_o_obtener_trts()`: llama al procedimiento `sp_insertar_o_obtener_trts(sis_id, vapi_id, nombres, ruc)` |
+| 4 | `app/Tools/BuscarEnArray.php:15` | `en_trt($item->transportista, $trts)`: empareja por **igualdad exacta** de nombre (`==`) y devuelve el id; si no lo encuentra, hace `echo 'trt … no encontrado'` |
+| 5 | `app/Database/Tmp/DBTmpLlamadas.php:84` | guarda `llamadas.trt_id = $id_trt` |
+| 6 | `app/Database/DBTrts.php:43` | `lista_principal()`: los reportes agrupan por `llamadas.trt_id` y muestran `trts.nombres` o **"SIN TRT"** |
+
+La **entrada** de todo eso es `tmp_lotes_det.transportista`. En el flujo del Excel ese valor venía
+de la hoja TRT; en el módulo de ElevenLabs lo llena la configuración de equivalencias.
+
+**El error que tenía el módulo.** La cadena configurada para `transportista` era
+`dynamic_variables.empresa_transporte` → `dynamic_variables.operador_logistico`. Pero:
+
+- `empresa_transporte` **no existe** en ninguna llamada real;
+- `operador_logistico` = **"LOGISTICA MASTERS"**, que es **el cliente** (viene igual en
+  `empresas[0].nombre` y en `empresa_id`), no la empresa de transporte.
+
+En las llamadas reales **no hay ningún campo con el transportista**: `carrier_name` es el nombre del
+conductor, `transportista_identificado` es una bandera `true`/`false`, `tipo_vehiculo` dice
+"TRACTOMULA" e `info_empresa` es la dirección de una planta.
+
+Consecuencia: al procesar un lote, el paso 2 creaba (o reutilizaba) un TRT llamado **"LOGISTICA
+MASTERS"** y **colgaba de él todas las llamadas de ElevenLabs**. En los reportes por transportista
+todo aparecía bajo el cliente.
+
+**El arreglo** (migración `2026_11_28_110000_transportista_no_sale_del_operador_logistico`): la
+columna queda como **constante vacía**. Con el nombre vacío, el pipeline pone `trt_id = null` y el
+reporte muestra **"SIN TRT"**, que es la verdad: el transportista real no está en la API.
+
+**De dónde tiene que salir entonces.** De la tabla de referencias del lote:
+
+| dónde | qué guarda |
+|---|---|
+| `tmp_lotes_ref.trt` | `varchar(100)` — **el nombre del transportista**, por `ref` |
+| `tmp_lotes_ref_compromiso.trt` | lo mismo, hoja de compromisos (obsoleta para el usuario) |
+
+Eso entra al sistema con el **Excel TRT**, que es la **Etapa 5b** (pendiente). Cuando se suba, lo
+natural es que ese paso además **rellene `tmp_lotes_det.transportista`** con `tmp_lotes_ref.trt`
+emparejando por `ref`, y así el pipeline arma el `trt_id` correcto sin tocar `ImportController`.
+
+> No se borró ninguna fila de `trts`: si "LOGISTICA MASTERS" ya existe, ahí queda para las llamadas
+> históricas; simplemente deja de asignarse a las nuevas.
+
+#### i) Mensajes duplicados y transcripción normalizada (2026-11-30)
+
+> «se estan duplicando los mensajes de la conversacion adicional elimina caracteres especiales
+> puntos comas etc y vuelve toda la transcripcion a MAYUSCULA» — el usuario.
+
+**El síntoma, medido.** En el lote `202611300743217384` (79 llamadas de ElevenLabs) aparecían
+**337 grupos `(vapi_id, orden)` con dos filas**: el mismo turno guardado dos veces, una con la
+puntuación original y otra sin ella. Además había **822 filas de 110 conversaciones que ya no
+existían** en `llamadas` (ni en `tmp_lotes_det`).
+
+**La causa tenía tres partes.**
+
+| # | causa | efecto |
+|---|---|---|
+| 1 | `DBTmpLotes::eliminarLote()` borraba `llamadas` y `tmp_lotes_det` pero **no** `mensajes` | al reimportar el mismo rango, los turnos viejos seguían ahí y se insertaban otra vez |
+| 2 | `DBTmpLlamadas::guardar_mensajes()` solo insertaba | procesar dos veces el mismo lote duplicaba la conversación entera |
+| 3 | `mensajes` no tenía llave única por `(vapi_id, orden)` | la base no impedía el par repetido |
+
+**Los arreglos.** *Ojo: los números de la tabla de abajo son de una limpieza que se hizo una vez en
+la base de trabajo el 2026-11-30. Las migraciones que quedaron en el repo **no** vuelven a tocar
+datos: ver la nota del final.*
+
+| dónde | qué |
+|---|---|
+| `DBTmpLlamadas::guardar_mensajes()` | **borra los turnos de la llamada antes de insertar** → idempotente: procesar dos veces deja lo mismo |
+| `DBTmpLotes::eliminarLote()` | borra también `mensajes` de las llamadas del lote (con `DELETE … JOIN llamadas`), y lo informa en el comentario |
+| `2026_11_30_100000_indice_unico_en_mensajes` | **solo estructura**: agrega el índice único `uniq_mensajes_vapi_orden` **si no hay duplicados**; si los hay, avisa y no toca nada |
+| `z-eleven-labs/tools/rehacer_mensajes.php` | reescribe los mensajes de las llamadas ya importadas con el formato actual, pidiendo el detalle a la API. Tiene `--dry`. **No se corre solo**: lo decide el usuario |
+
+**El formato nuevo del texto** (`MensajesTranscripcion::limpiarTexto()` → `Texto::turnoLimpio()`):
+**MAYÚSCULAS, SIN TILDES y sin signos** — se conservan letras, números y espacios. `¿Cómo estás?` →
+`COMO ESTAS`. Como los separadores `//` y `:` solo existen en el formato `//BOT: …`, ya no hay que
+sanearlos dentro del texto.
+
+> **La regla es del sistema, no sólo de la transcripción:** el histórico de VAPI también está en
+> mayúsculas sin tildes (`origen`, `destino`, `ref`: 0 tildes; `conductores.nombres`: 0 de 2.609), y
+> el pipeline empareja nombres y frases por texto. Por eso **todas** las transformaciones de texto
+> (`texto`, `mayusculas`, `mayusculas_255`) dejan el valor en MAYÚSCULAS sin tildes, y `origen` y
+> `destino` se pasaron de `ninguna` a `texto` — antes salían `Malambo` y `Cartagena De Indias`.
+
+Detalles que conviene tener presentes:
+
+- Turnos que solo eran puntuación (`"..."`) **se omiten** al quedar vacíos. Por eso una llamada pasó
+  de 9 turnos guardados a 5: los otros 4 eran `"..."` y copias de la importación doble.
+- **El análisis no cambia.** `AnalizadorTranscripcion::normalizar()` ya ponía mayúsculas, quitaba
+  acentos y descartaba `?¿`. Comprobado con los 5 fixtures: mismo `analisis_transcripcion` y mismo
+  `conductor_contesta_pero_no_habla` con el texto crudo y con el normalizado.
+
+**Resultado en esta base**
+
+| | antes | después |
+|---|---|---|
+| mensajes totales | 206.643 | 205.163 |
+| grupos duplicados | 1.407 | **0** |
+| mensajes de ElevenLabs | 1.569 | **337** |
+| con minúsculas | — | **0** |
+| con signos de puntuación | — | **0** |
+| mensajes huérfanos | 822 | **0** |
+
+La reescritura tocó **45 llamadas** (34 no tienen transcripción: son `initiated`/buzón sin
+conversación) y pasó de 410 a 337 turnos. Las de VAPI no se tocan: su transcripción vino del Excel y
+no se puede reconstruir desde la API.
+
+> De paso se limpiaron **1.070 duplicados de VAPI**, que tenían el mismo origen (la fuga de
+> `eliminarLote`). No se borró ninguna llamada ni lote: solo turnos repetidos.
+
+**Pendiente de decidir:** la pestaña **Conversación** del modal muestra el transcript **crudo de la
+API** (con puntuación y minúsculas), no lo guardado. Si se quiere que la pantalla se vea igual que
+los datos, hay que aplicar la misma limpieza al pintarlo.
+
+##### Los análisis también en MAYÚSCULAS
+
+> «todos los analisis tienen q estar en mayuscula analisis de transcripcion, analisis ia» — el usuario.
+
+| columna | qué se hizo |
+|---|---|
+| `analisis_transcripcion` | el analizador armaba los fragmentos en minúsculas (`'hay cola '`, `'+ ' . mb_strtolower($frase)`), así que la columna quedaba mezclada: `BUZON`, `NO HABLA` y `CUELGA` en mayúsculas y `'carga + '`, `'+ producto+ '` en minúsculas. Ahora todos los fragmentos van en MAYÚSCULAS sin tildes (cierra con `Texto::mayusculasSinTildes()`) |
+| `ia_result_comments_text` (resumen IA) | transformación nueva **`mayusculas_255`**: MAYÚSCULAS sin tildes + recorte a 255 (antes era solo `truncar_255`) |
+| `ia_result_delay_reason_desc` (título IA) | la misma transformación `mayusculas_255` |
+
+`analisis_audio` **no se toca**: es la nota que escribe el revisor a mano, no un análisis de la IA.
+
+Los datos ya guardados se normalizaron **una sola vez, a mano, en la base de trabajo**. Esa limpieza
+**no quedó como migración**: el repo no lleva ninguna migración que borre o reescriba datos de lotes
+procesados.
+
+### 11.2.1 REGLAS DE TRABAJO SOBRE LA BASE DE DATOS (las puso el usuario)
+
+> «deja de modificar cosas en la base de datos; cualquier cambio en la base de datos siempre me tienes
+> que consultar. Además la función Eliminar lote la usaré yo, tú no elimines nada, grábate eso en la
+> cabeza. Y deja de crear migraciones: siempre tienes que preguntarme, porque veo que creas migraciones
+> para hacer tonterías como analizar toda mi base buscando mayúsculas» — el usuario, 2026-11-30.
+
+**Estas tres reglas mandan sobre todo lo demás del plan:**
+
+1. **Ningún cambio en la base de datos sin preguntar antes.** Cualquier `INSERT`, `UPDATE`, `DELETE`,
+   `ALTER`, `CREATE`, índice o migración se propone primero —con el SQL exacto y a qué filas afecta—
+   y **sólo se ejecuta si el usuario lo aprueba**. Esto incluye las tablas de configuración
+   (`elevenlabs_agentes`, `elevenlabs_mapeos_campo`, `elevenlabs_mapeos_regla`,
+   `elevenlabs_opciones`), no sólo las de datos.
+2. **No se elimina nada.** La función **Eliminar lote** la usa el usuario. Nada de `DELETE`, ni de
+   lotes, ni de llamadas, ni de mensajes, ni de filas huérfanas "porque están de más".
+3. **No se crean migraciones sin preguntar.** Ni de datos, ni de estructura, ni de configuración.
+   Primero se propone, después se escribe.
+
+**Lo que sí se puede hacer sin preguntar:** leer código, leer configuración, escribir/cambiar el
+**código PHP** de la app, la vista y la documentación de este módulo, y correr las verificaciones
+(tests y arnés).
+
+**Nada de barridos de la base.** No se recorren tablas completas "por si hay algo raro" (búsquedas de
+mayúsculas, tildes, duplicados…). Si hace falta un dato para un cambio de código, se pide.
+
+> Cuando el usuario dice **«elimino el lote y reimporto»**, ese es el mecanismo para corregir datos ya
+> procesados. El código sólo tiene que encargarse de que reimportar salga bien.
+
+
+Comprobado con los 5 fixtures: los tres textos salen en mayúsculas, el resumen se recorta a 255
+incluso con 624 caracteres, y el analizador sigue detectando `BUZON`, `HAY COLA`, `CARGA`,
+`NO HABLA`.
+
+> **Detalle que quedó a la vista:** `analysis.transcript_summary` a veces viene como
+> `"Summary couldn't be generated for this call."` y hoy se guarda tal cual (en mayúsculas). El plan
+> (§5) decía descartarlo; no está implementado. Se arregla con una regla o con una transformación
+> que lo deje vacío — avisar si se quiere.
+
+##### El ID también en MAYÚSCULAS (2026-11-30)
+
+> «EL ID TAMBIEN TIENE Q ESTAR EN MAYUSCULA» — el usuario.
+
+**Qué se guarda ahora.** El `conversation_id` se normaliza a MAYÚSCULAS en la columna calculada
+`vapi_id` (`ResolvedorMapeo::calculados()`), así que entra así a `tmp_lotes_det.vapi_id`,
+`llamadas.vapi_id`, `llamadas.el_id`, `mensajes.vapi_id` y `scoring_llamadas`. Coincide con los ids
+de VAPI, que ya eran mayúsculas (`01A1DB49-...`).
+
+```
+API:      conv_3801m8p8caysfg7reyj95v76yg84
+guardado: CONV_3801M8P8CAYSFG7REYJ95V76YG84
+```
+
+**La API es sensible a mayúsculas: medido.** Pedir el detalle con `CONV_…` devuelve
+`Document with id CONV_… not found`; con el original responde bien. Por eso:
+
+- `ElevenLabsClient::validarId()` **baja el id a minúsculas** antes de armar la URL, y valida con
+  `/^[a-z0-9_-]{8,64}$/`. Todos los ids de esta cuenta son `conv_` + minúsculas, así que se
+  reconstruye el original exacto. Eso deja funcionando el audio (`/eleven-labs/audio/CONV_…`), el
+  detalle y la herramienta `rehacer_mensajes.php` sin cambios.
+- `importar()` y `previsualizar()` **normalizan la lista de ids a mayúsculas** antes de comparar, así
+  la detección de duplicados funciona venga el id como venga (la base compara sin distinguir caja,
+  pero el código no depende de eso).
+
+**Comprobado sin escribir en la base** (lo que fallaba se ve en el log, no en el resultado):
+
+| caso | resultado |
+|---|---|
+| `vapi_id` de un fixture | `CONV_6601M7T91GAKE51VNTGB6BDHRN5C` (el original es minúsculas) |
+| link de audio | `/eleven-labs/audio/CONV_6601…` |
+| `detalle()` con el id en MAYÚSCULAS | OK (status `done`) |
+| `audio()` con el id en MAYÚSCULAS | HTTP 200, `audio/mpeg` |
+| ids basura (`''`, `'../etc/passwd'`, `'corto'`) | rechazados con `conversation_id invalido` |
+| importar una llamada real | guarda `CONV_…` en el temporal |
+| reimportar la misma con el id en minúsculas | `duplicadas=1`, no inserta |
+| reimportar con el id en MAYÚSCULAS | `duplicadas=1`, no inserta |
+
+**Sin tocar datos ya procesados.** El cambio aplica a las importaciones nuevas. Las 79 llamadas que
+ya están en la base conservan el id en minúsculas: para pasarlas a mayúsculas se usa la función
+**Eliminar lote** y se reimporta el rango.
+
+> **Regla de trabajo (la pidió el usuario el 2026-11-30):** no se corrigen datos ya procesados con
+> migraciones. Para rehacer un lote se elimina y se reimporta. Las migraciones solo crean o cambian
+> **estructura y configuración**; los backfills de datos de lotes procesados no se hacen.
+
 ### 11.3 Lo que sigue
 
 - **Etapa 5b — las referencias del lote (D5).** Hoy el lote se crea con las **llamadas** pero sin
@@ -1044,7 +1352,11 @@ requisito de saber de dónde vino el lote.
 
 ## 13. Pasar la configuración a otra base (producción)
 
-**Archivo:** `z-eleven-labs/sql/configuracion_elevenlabs.sql` (273 líneas, 43 KB, UTF-8).
+**Archivo:** `z-eleven-labs/sql/configuracion_elevenlabs.sql` (226 líneas, 44 KB, UTF-8).
+
+**Se regenera con** `php z-eleven-labs/tools/generar_config_sql.php`. Hay que volver a correrlo
+**cada vez que se cambie algo desde la pantalla** (asistentes, campos, reglas u opciones de la
+política), porque el archivo es una foto del momento.
 
 Contiene **solo configuración**: la estructura y las filas de las cuatro tablas de configuración
 del módulo, más dos bloques de verificación y un anexo opcional de permisos.
@@ -1054,7 +1366,7 @@ del módulo, más dos bloques de verificación y un anexo opcional de permisos.
 | `elevenlabs_agentes` | qué asistente es qué tipo de llamada, si entra al lote y si está activo | 11 |
 | `elevenlabs_mapeos_campo` | columna destino ← ruta del JSON (con cadenas de rutas), transformación, valor por defecto | 51 |
 | `elevenlabs_mapeos_regla` | «si ⟨ruta⟩ cumple ⟨condición⟩ → ⟨columna⟩ = ⟨valor⟩», con prioridad | 20 |
-| `elevenlabs_opciones` | política del módulo (`estados_a_importar = done,failed`) | 1 |
+| `elevenlabs_opciones` | política del módulo: estados que entran, minutos y estados que vencen, motivo de fin de una vencida | 4 |
 
 **No trae** llamadas, lotes, `tmp_lotes`, `tmp_lotes_det`, transcripciones, mensajes, scoring ni
 nada con datos personales. Tampoco crea el módulo en sí (eso es código).

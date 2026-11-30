@@ -262,6 +262,17 @@ class DBTmpLlamadas {
 
     public static function guardar_mensajes($vapi_id, $conversacion_completa) {
 
+        // Antes de insertar se borran los turnos que ya tuviera esa llamada.
+        //
+        // POR QUE: `mensajes` no tiene llave unica por (vapi_id, orden) y nada
+        // borraba lo anterior, asi que volver a procesar el lote duplicaba la
+        // conversacion entera. Medido el 2026-11-30 en el lote 202611300743217384
+        // (79 llamadas de ElevenLabs): **337 grupos (vapi_id, orden) con dos
+        // filas**, una con la puntuacion vieja y otra sin ella. Borrar e insertar
+        // deja esta funcion idempotente: procesar dos veces el mismo lote deja los
+        // mismos turnos.
+        DB::delete('DELETE FROM mensajes WHERE vapi_id = ?', [$vapi_id]);
+
         //$conversacion_completa = ltrim($conversacion_completa, '/');
         $mensajes = explode('//', $conversacion_completa);
         $orden = 1;
