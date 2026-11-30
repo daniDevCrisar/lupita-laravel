@@ -80,7 +80,7 @@
 
                         <tr class="{{ $loop->odd ? 'table-secondary' : '' }} small" id="lista_{{$loop->index}}_tr">
                             <td id="lista_{{$loop->index}}_orden">{{ $fila_inicial+$loop->index+1 }}</td>
-                            <td>
+                            <td style="font-size: 0.6rem">
                                 <span id="lista_{{$loop->index}}_id_html">
                                 <i class="bi bi-telephone-outbound {{ $row->entro_llamada ? 'text-success': '' }}"></i>
                                     {{ $row->vapi_id }}
