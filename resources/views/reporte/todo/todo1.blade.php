@@ -818,6 +818,25 @@
         @endphp
 
 
+            <!-- ===== ANÁLISIS POR ETIQUETA ===== -->
+        @php
+            $fallo_contacto_total=$reporte->total->buzon_de_voz + $reporte->total->razon_3_no_contesta + $reporte->total->razon_5_ocupado;
+            $fallo_contacto_100= round(($fallo_contacto_total/$fallidas)*100,1);
+
+            $solo_cuelga=$reporte->total->solo_cuelga;
+            $fallo_no_copera_total=$reporte->total->conductor_contesta_pero_no_habla+ $solo_cuelga;
+            $fallo_no_copera_100= round(($fallo_no_copera_total/$fallidas)*100,1);
+
+            $errores_tecnicos=$reporte->total->error_desconocido + $reporte->total->error_red + $reporte->total->error_sistema + $reporte->total->error_ia;
+            $errores_tecnicos= [$errores_tecnicos,round(($errores_tecnicos/$fallidas)*100,1)];
+
+            $total_3=$reporte->total->buzon_de_voz + $reporte->total->razon_3_no_contesta + $errores_tecnicos[0]
+            +$reporte->total->conductor_contesta_pero_no_habla+ $solo_cuelga +$reporte->total->razon_5_ocupado;
+            $fallo_otros_total=$fallidas-$total_3;
+            $fallo_otros_100= round(($fallo_otros_total/$fallidas)*100,1);
+        @endphp
+
+
 
         <div class="row g-4 mb-5">
             <!-- FALLO DE CONTACTO -->
@@ -917,8 +936,8 @@
                                 Da motivos: {{ $f->motivos_f }}</li>
                             <li><i class="bi bi-check2-square me-2 text-primary"></i>
                                 Confirmación parcial: {{ $f->parcial_f }}</li>
-                            <li><i class="bi bi-question me-2 text-muted"></i>
-                                Sin ninguna etiqueta: {{ $f->sin_etiqueta_f }}</li>
+{{--                            <li><i class="bi bi-question me-2 text-muted"></i>--}}
+{{--                                Sin ninguna etiqueta: {{ $f->sin_etiqueta_f }}</li>--}}
                         </ul>
                         <span class="small">* Una llamada puede tener 1 o multiples etiquetas; el cubo la asigna por prioridad.</span>
                     </div>
@@ -1435,6 +1454,8 @@
                         {{--                    <p class="text-muted">* Datos actualizados hasta hoy a las 7am</p>--}}
                     </div>
                 </div>
+
+                @php dd($reporte->fallos) @endphp
 
                 <div class="col-12">
                     <h2 class="display-6 fw-semibold">🚛 Conductores mas rapidos por ruta</h2>

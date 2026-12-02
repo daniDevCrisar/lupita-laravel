@@ -57,7 +57,9 @@ class LlamadasController extends Controller
 
         $reporte = new stdClass();
         $reporte->titulo = 'Reporte de llamadas totales VAPI';
+
         $reporte->total= $llamadas::etiqueta_totales();
+
         if ($reporte->total[0]->llamadas==0) return '<h1 style="color: red">No hay llamadas</h1>';
 
         if ($request->llamada_tipo_id == 1) $reporte->titulo = 'Reporte de Confirmaciones VAPI';
