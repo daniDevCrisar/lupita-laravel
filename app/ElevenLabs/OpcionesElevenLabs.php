@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\DB;
  *   lista     varias casillas; en la base, valores separados por coma
  *   numero    un entero (ejm los minutos para dar por vencida una llamada)
  *   seleccion un valor elegido de una lista que sale de otra tabla
- *             (hoy, el motivo de fin de `razones_finalizacion`)
+ *             (ya no se usa: el motivo lo decide `ProcesarLlamadaDani`)
  *
  * El valor se guarda siempre como texto; esta clase lo parte, lo valida contra
  * las opciones conocidas y lo devuelve tipado. Lo que se lea de la base pero no
@@ -60,12 +60,11 @@ class OpcionesElevenLabs
             'por_defecto' => ['initiated'],
         ],
 
-        'motivo_vencida' => [
-            'tipo' => 'seleccion',
-            'fuente' => 'razones',
-            'por_defecto' => 'TWILIO-FAILED-TO-CONNECT-CALL',
-        ],
     ];
+
+    // Ya NO existe «motivo de fin para una llamada vencida» (2026-12-02): el motivo
+    // lo decide `ProcesarLlamadaDani::procesarLlamada()`. La política sólo dice si la
+    // llamada vencida entra o no al lote.
 
     /** @var array<string, array<int, string>>|null cache por peticion */
     private static ?array $valores = null;
@@ -105,13 +104,6 @@ class OpcionesElevenLabs
         return max(0, (int) ($valor ?? self::DEFINICIONES['minutos_para_vencer']['por_defecto']));
     }
 
-    /** Motivo de fin que se le pone a una llamada vencida. */
-    public function motivoVencida(): string
-    {
-        $valor = $this->valores()['motivo_vencida'][0] ?? null;
-
-        return (string) ($valor ?? self::DEFINICIONES['motivo_vencida']['por_defecto']);
-    }
 
     /**
      * ¿Este `status` de ElevenLabs entra al lote por si solo?
@@ -257,6 +249,10 @@ class OpcionesElevenLabs
             return (string) max($minimo, min($maximo, (int) $texto));
         }
 
+        // YA NO SE USA (2026-12-02): la única opción de tipo `seleccion` era
+        // `motivo_vencida` (elegir el motivo de fin de una llamada vencida) y se
+        // eliminó: el motivo lo decide `ProcesarLlamadaDani`. Queda la rama por si
+        // alguna política vuelve a necesitar un valor de otra tabla.
         if (($definicion['tipo'] ?? '') === 'seleccion') {
             $texto = trim($texto);
 

@@ -1,10 +1,43 @@
+config deepseek hardness:
+plugins primero:
+
+dsh plugin --profile web add dsh-auth-cookie-sweep
+
+dsh-locale-es-419
+@wisdoverse/dsh-skills-manager
+@ddtcorex/maestro-skills
+=======INSTALAR==================
+npm install -g @deepseek-ai/dsh
+# 1. El idioma español
+dsh plugin --profile web add dsh-locale-es-419
+
+# 2. El gestor de skills
+dsh plugin --profile web add @wisdoverse/dsh-skills-manager
+
+# 3. Tu plugin de maestro
+dsh plugin --profile web add @ddtcorex/maestro-skills
+
+# importanto evita error de profile
+dsh plugin --profile web add dsh-auth-cookie-sweep
+
+//-------directo en php storm activar permisos en yaml
+dsh-locale-es-419
+@wisdoverse/dsh-skills-manager
+@ddtcorex/maestro-skills
+
+//--------
+$env:DSH_HOME="C:\Users\USUARIO\AppData\Roaming\JetBrains\PhpStorm2026.1\dsh-idea\dsh-home\b872606fe5789710"; dsh plugin --profile web add github:Dreftian/dsh-locale-es-419
+$env:DSH_HOME="C:\Users\USUARIO\AppData\Roaming\JetBrains\PhpStorm2026.1\dsh-idea\dsh-home\b872606fe5789710"; dsh plugin --profile web add @wisdoverse/dsh-skills-manager @ddtcorex/maestro-skills dsh-auth-cookie-sweep
+
+
+//============================================
+
 
 composer require phpoffice/phpspreadsheet
 
 composer require barryvdh/laravel-debugbar --dev
 composer require livewire/livewire
 php artisan livewire:publish --config
-
 
 git pull origin master
 //cargar cambios de proyecto en otra pc
@@ -22,6 +55,7 @@ $user->assignRole('editor');
 -------------
 composer require laravel/boost --dev
 //dependencias de ia
+
 
 
 php artisan cache:clear

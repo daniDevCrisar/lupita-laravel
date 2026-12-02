@@ -232,11 +232,10 @@
                             <th>Asistente</th>
                             <th class="text-end">Dur.</th>
                             <th>Estado</th>
-                            <th>Dir.</th>
+                            <th>Call Result</th>
                             <th>IA</th>
                             <th>Motivo de fin</th>
                             <th class="text-end">Msj</th>
-                            <th class="text-end">Créditos</th>
                             <th class="text-end">USD</th>
                             <th>Tipo local</th>
                             <th class="text-nowrap">conversation_id</th>
@@ -492,8 +491,8 @@
                             <i class="bi bi-diagram-3"></i> Equivalencias
                         </h5>
                         <div class="small text-muted">
-                            Asistentes, traducción de campos y reglas de valor. Todo esto es lo que usa la
-                            importación al lote.
+                            Asistentes y traducción de campos. Las reglas ya no existen: el motivo de fin y las
+                            banderas se deciden en <code>ProcesarLlamadaDani::procesarLlamada()</code>.
                         </div>
                     </div>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
@@ -519,13 +518,6 @@
                                     data-bs-target="#tab_campos" type="button" role="tab">
                                 <i class="bi bi-arrow-left-right"></i> Campos
                                 <span class="badge bg-secondary" id="badge_n_campos">—</span>
-                            </button>
-                        </li>
-                        <li class="nav-item" role="presentation">
-                            <button class="nav-link" id="btn_tab_reglas" data-bs-toggle="tab"
-                                    data-bs-target="#tab_reglas" type="button" role="tab">
-                                <i class="bi bi-signpost-split"></i> Reglas
-                                <span class="badge bg-secondary" id="badge_n_reglas">—</span>
                             </button>
                         </li>
                         <li class="nav-item" role="presentation">
@@ -576,8 +568,9 @@
                                 <i class="bi bi-info-circle"></i>
                                 Cada fila es una columna del contrato del lote (<code>tmp_lotes_det</code>).
                                 <strong>campo</strong>: se lee una ruta del JSON · <strong>constante</strong>: valor fijo ·
-                                <strong>regla</strong>: lo resuelve la pestaña Reglas ·
-                                <strong>calculado</strong>: lo hace el código y no se edita.
+                                <strong>calculado</strong>: lo hace la app y no se edita.
+                                Lo que no salga de aquí (motivo de fin, banderas) lo decide
+                                <code>ProcesarLlamadaDani</code>.
                             </div>
 
                             <div class="d-flex flex-wrap gap-2 mb-2">
@@ -607,46 +600,6 @@
                             </div>
                         </div>
 
-                        {{-- ---------- Reglas ---------- --}}
-                        <div class="tab-pane fade" id="tab_reglas" role="tabpanel">
-                            <div class="alert alert-secondary py-2 small">
-                                <i class="bi bi-info-circle"></i>
-                                <em>Si la ruta cumple la condición, escribe el valor en la columna.</em>
-                                Se evalúan por prioridad (menor primero) y para una misma columna gana la
-                                primera que se cumple. El valor de <code>razon_finalizacion</code> se elige de la
-                                lista real, porque el pipeline compara exacto y en mayúsculas.
-                                <br>
-                                <i class="bi bi-lightbulb"></i>
-                                El selector de <strong>Ruta disparador</strong> trae las rutas comunes; si antes
-                                pulsas <strong>Probar</strong>, se agregan <strong>todas las rutas que trae el JSON
-                                real</strong> con su valor, y al elegir una se propone ese valor como condición.
-                            </div>
-
-                            <div class="mb-2 small text-muted" id="leyenda_reglas"></div>
-
-                            <div class="table-responsive" style="max-height:48vh;">
-                                <table class="table table-sm align-middle mb-0">
-                                    <thead class="table-dark" style="position:sticky; top:0; z-index:2;">
-                                    <tr>
-                                        <th style="width:70px;">Prior.</th>
-                                        <th style="width:210px;">Ruta disparador</th>
-                                        <th style="width:120px;">Condición</th>
-                                        <th style="width:170px;">Valor</th>
-                                        <th style="width:180px;">→ Columna</th>
-                                        <th>→ Valor</th>
-                                        <th class="text-center" style="width:70px;">Activo</th>
-                                        <th class="text-center" style="width:50px;"></th>
-                                    </tr>
-                                    </thead>
-                                    <tbody id="reglas_cuerpo"></tbody>
-                                </table>
-                            </div>
-
-                            <button type="button" class="btn btn-outline-info btn-sm mt-2" id="btn_regla_nueva">
-                                <i class="bi bi-plus-lg"></i> Agregar regla
-                            </button>
-                        </div>
-
                         {{-- ---------- Política ---------- --}}
                         <div class="tab-pane fade" id="tab_politica" role="tabpanel">
                             <div class="alert alert-secondary py-2 small">
@@ -664,7 +617,7 @@
                                 <code>initiated</code> las llamadas que nunca se conectaron (no las pasa a
                                 <code>failed</code>). Las que superan los minutos configurados
                                 <strong>entran al lote marcadas como error</strong>
-                                (<code>error_tecnico_llamada = 1</code> y el motivo de fin elegido).
+                                (el motivo de fin lo decide <code>ProcesarLlamadaDani</code>).
                                 Pon <strong>0</strong> en los minutos para desactivar la regla.
                             </div>
                         </div>
@@ -673,9 +626,10 @@
                         <div class="tab-pane fade" id="tab_probar" role="tabpanel">
                             <div class="alert alert-secondary py-2 small">
                                 <i class="bi bi-info-circle"></i>
-                                Resuelve una llamada real contra la configuración <strong>guardada</strong> y
-                                muestra qué se escribiría en cada columna. No escribe nada.
-                                Las pruebas se hacen con la tabla del rango que ya cargaste.
+                                Pide una llamada real, resuelve la pestaña <strong>Campos</strong>, le pasa eso a
+                                <code>procesarLlamada()</code> y muestra las dos cosas: lo que ya estaba
+                                procesado y lo que devuelve tu función. En amarillo, lo que cambió tu función.
+                                No escribe nada.
                             </div>
 
                             <div class="row g-2 align-items-end mb-3">
@@ -699,9 +653,9 @@
                                 <table class="table table-sm align-middle mb-0">
                                     <thead class="table-dark" style="position:sticky; top:0; z-index:2;">
                                     <tr>
-                                        <th style="width:210px;">Columna</th>
-                                        <th style="width:110px;">Origen del valor</th>
-                                        <th>Valor</th>
+                                        <th style="width:230px;">Columna</th>
+                                        <th>Campos (ya procesado)</th>
+                                        <th>Tu función (lo que se guarda)</th>
                                     </tr>
                                     </thead>
                                     <tbody id="probar_cuerpo"></tbody>
@@ -794,11 +748,14 @@
             const urlConversaciones = @json(route('elevenlabs.conversaciones'));
             const urlDetalleBase = @json(url('/eleven-labs/conversaciones'));
             const urlAudioBase = @json(url('/eleven-labs/audio'));
+            // YA NO SE USA (2026-12-02): el modal se llena con `urlMapeo`. Quedó de
+            // cuando el catálogo de asistentes se pedía por separado.
             const urlEquivalencias = @json(route('elevenlabs.equivalencias'));
             const urlEquivalenciasGuardar = @json(route('elevenlabs.equivalencias.guardar'));
             const urlMapeo = @json(route('elevenlabs.mapeo'));
             const urlMapeoProbar = @json(route('elevenlabs.mapeo.probar'));
             const urlMapeoRutas = @json(route('elevenlabs.mapeo.rutas'));
+            const urlResultados = @json(route('elevenlabs.resultados'));
             const urlPrevisualizar = @json(route('elevenlabs.previsualizar'));
             const urlImportar = @json(route('elevenlabs.importar'));
             // pantalla del lote: la misma del flujo Excel (importar.excel.lote/{lote_id})
@@ -832,17 +789,15 @@
 
             // equivalencias de traduccion (elevenlabs_mapeos_campo / _regla)
             let catalogoCampos = [];
-            let catalogoReglas = [];
+
             let catalogos = {
                 transformaciones: {},
-                comparaciones: {},
+
                 razones: [],
-                columnas_regla: [],
-                rutas_disparador: [],
-                opciones_valor: {},
+
                 columnas_max: {},
             };
-            let reglasEliminar = [];
+
 
             // politica del modulo (elevenlabs_opciones): que estados entran al lote
             let catalogoOpciones = [];
@@ -878,6 +833,24 @@
                 const m = Math.floor(s / 60);
                 const r = s % 60;
                 return m > 0 ? (m + 'm ' + r + 's') : (r + 's');
+            }
+
+            /**
+             * Epoch de la API (UTC) -> "aaaa-mm-dd hh:mm" en UTC-5.
+             *
+             * Se hace a mano y no con `toLocaleString` porque eso usa la zona del
+             * navegador: si el equipo esta en otra zona, la hora cambia. Peru no
+             * tiene horario de verano, asi que restar 5 horas es exacto.
+             */
+            function fechaUtc5(segundos) {
+                const s = Number(segundos) || 0;
+                if (s <= 0) return '—';
+
+                const d = new Date((s - 5 * 3600) * 1000);
+                const p = (n) => String(n).padStart(2, '0');
+
+                return d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate())
+                    + ' ' + p(d.getUTCHours()) + ':' + p(d.getUTCMinutes());
             }
 
             function nf(n, dec) {
@@ -1148,11 +1121,11 @@
                         + '<td class="small">' + esc(f.agent_name || f.agent_id) + '</td>'
                         + '<td class="text-end text-nowrap small">' + durHumana(f.call_duration_secs) + '</td>'
                         + '<td>' + badgeEstado(f.status) + '</td>'
-                        + '<td class="small">' + esc(f.direction || '—') + '</td>'
+                        + '<td class="small" data-resultado="' + esc(f.conversation_id) + '">'
+                        + '<span class="text-muted">…</span></td>'
                         + '<td>' + badgeIa(f.call_successful) + '</td>'
                         + '<td class="small">' + esc(f.termination_reason || '—') + '</td>'
                         + '<td class="text-end small">' + f.message_count + '</td>'
-                        + '<td class="text-end small">' + nf(f.cost) + '</td>'
                         + '<td class="text-end small">' + nf(f.cost_fiat, 4) + '</td>'
                         + '<td class="celda-tipo">' + badgeTipo(f.tipo_llamada_id, f.incluir_en_lote) + '</td>'
                         + '<td class="small text-muted" style="font-family:monospace">' + esc(f.conversation_id) + '</td>'
@@ -1204,6 +1177,67 @@
                 // y el buscador de rutas tambien: se refresca al cargar el listado
                 // para que no se quede con "no hay llamadas" de una carga anterior
                 renderRutasConversacion();
+
+                // La columna "Call Result" llega vacia: el listado de la API no trae
+                // `call_result`, solo el detalle. Se rellena en segundo plano.
+                cargarResultadosMarcado();
+            }
+
+            /**
+             * Rellena la columna "Call Result" de las filas ya pintadas.
+             *
+             * El listado de la API NO trae `metadata.phone_call.call_result`, asi que
+             * hay que pedir el detalle de cada llamada. Se hace por tandas de 25 y en
+             * paralelo del lado del servidor (Http::pool), para no bloquear la tabla:
+             * las filas se ven al instante con "…" y la columna se completa sola.
+             */
+            async function cargarResultadosMarcado() {
+                const celdas = document.querySelectorAll('#cuerpo_tabla td[data-resultado]');
+                if (!celdas.length) return;
+
+                const porId = {};
+                Array.prototype.forEach.call(celdas, (td) => {
+                    porId[td.dataset.resultado] = td;
+                });
+
+                const ids = Object.keys(porId);
+
+                for (let i = 0; i < ids.length; i += 40) {
+                    const lote = ids.slice(i, i + 40);
+                    const consulta = lote.map((id) => 'ids[]=' + encodeURIComponent(id)).join('&');
+
+                    try {
+                        const respuesta = await fetch(urlResultados + '?' + consulta, {
+                            headers: {'Accept': 'application/json'},
+                        });
+                        const datos = await respuesta.json();
+
+                        if (!datos || !datos.ok) {
+                            lote.forEach((id) => {
+                                if (porId[id]) porId[id].innerHTML = '<span class="text-muted">no disponible</span>';
+                            });
+                            continue;
+                        }
+
+                        lote.forEach((id) => {
+                            const td = porId[id];
+                            if (!td) return;
+
+                            const valor = datos.resultados ? datos.resultados[id] : null;
+
+                            if (valor === null || valor === undefined) {
+                                td.innerHTML = '<span class="text-muted">no disponible</span>';
+                            } else if (valor === '') {
+                                td.innerHTML = '<span class="text-muted">—</span>';
+                            } else {
+                                td.innerHTML = '<span class="badge bg-secondary">' + esc(valor) + '</span>';
+                            }
+                        });
+                    } catch (e) {
+                        // la columna se queda en "…": no vale la pena romper la pantalla
+                        break;
+                    }
+                }
             }
 
             // ------------------------------------------------------------ modal detalle
@@ -1337,8 +1371,7 @@
                     + filaTabla('Estado', badgeEstado(d.status))
                     + filaTabla('Dirección', esc(llamada.direction || '—'))
                     + filaTabla('Resultado', badgeIa(analisis.call_successful))
-                    + filaTabla('Inicio', esc(meta.start_time_unix_secs
-                        ? new Date(meta.start_time_unix_secs * 1000).toLocaleString('es-PE') : '—'))
+                    + filaTabla('Inicio', fechaUtc5(meta.start_time_unix_secs))
                     + filaTabla('Duración', esc(durHumana(meta.call_duration_secs)))
                     + filaTabla('Turnos', turnos.length + ' (' + (d.user_message_count || 0) + ' del usuario)')
                     + '</table></div></div></div>';
@@ -1600,10 +1633,9 @@
 
                 html += '<div class="col-12 col-lg-6"><div class="card h-100"><div class="card-header py-2 small">'
                     + '<i class="bi bi-clock-history"></i> Tiempos</div><div class="card-body py-2"><table class="table table-sm mb-0 small">'
-                    + filaTabla('Inicio', esc(meta.start_time_unix_secs
-                        ? new Date(meta.start_time_unix_secs * 1000).toLocaleString('es-PE') + ' (' + meta.start_time_unix_secs + ')' : '—'))
-                    + filaTabla('Aceptada', esc(meta.accepted_time_unix_secs
-                        ? new Date(meta.accepted_time_unix_secs * 1000).toLocaleString('es-PE') : '—'))
+                    + filaTabla('Inicio', fechaUtc5(meta.start_time_unix_secs)
+                        + (meta.start_time_unix_secs ? ' <span class="text-muted">(' + esc(meta.start_time_unix_secs) + ')</span>' : ''))
+                    + filaTabla('Aceptada', fechaUtc5(meta.accepted_time_unix_secs))
                     + filaTabla('Duración', esc(durHumana(meta.call_duration_secs) + ' (' + (meta.call_duration_secs || 0) + ' seg)'))
                     + filaTabla('Espera en cola', esc(meta.queue_wait_secs === null ? '—' : meta.queue_wait_secs))
                     + filaTabla('Motivo de fin', esc(meta.termination_reason || '—'))
@@ -2008,9 +2040,11 @@
                     let celdas;
 
                     if (c.tipo_origen === 'calculado' || c.tipo_origen === 'regla') {
+                        // `regla` es una columna que antes llenaba una regla: ahora la
+                        // decide `ProcesarLlamadaDani` con el JSON.
                         const destino = c.tipo_origen === 'regla'
-                            ? 'Lo resuelve la pestaña <strong>Reglas</strong>'
-                            : 'Lo calcula el código';
+                            ? 'Lo decide <strong>ProcesarLlamadaDani</strong>'
+                            : 'Lo calcula la app';
                         celdas = '<td colspan="4" class="small text-muted">'
                             + '<i class="bi bi-lock"></i> ' + destino + '</td>'
                             + '<td></td>';
@@ -2075,8 +2109,11 @@
                         ? '<td class="text-center"><input type="checkbox" class="form-check-input in-activo"'
                           + (c.activo ? ' checked' : '') + deshabilitado
                           + ' title="Apaga la columna sin borrar su configuración"></td>'
-                        : '<td class="text-center text-muted" title="Lo maneja la pestaña Reglas">'
-                          + (c.tipo_origen === 'regla' ? 'reglas' : '—') + '</td>';
+                        : '<td class="text-center text-muted" title="'
+                          + (c.tipo_origen === 'regla'
+                              ? 'Lo decide ProcesarLlamadaDani'
+                              : 'Lo calcula la app') + '">'
+                          + (c.tipo_origen === 'regla' ? 'tu función' : '—') + '</td>';
 
                     return '<tr data-campo="' + esc(c.campo_destino) + '" data-tipo="' + esc(c.tipo_origen) + '">'
                         + '<td>' + etiqueta + '</td>'
@@ -2089,7 +2126,7 @@
                 const editables = catalogoCampos.filter((c) => c.tipo_origen === 'campo' || c.tipo_origen === 'constante').length;
                 $('resumen_campos').textContent = catalogoCampos.length + ' columnas · '
                     + editables + ' editables · '
-                    + catalogoCampos.filter((c) => c.tipo_origen === 'regla').length + ' por regla · '
+                    + catalogoCampos.filter((c) => c.tipo_origen === 'regla').length + ' para tu función · '
                     + catalogoCampos.filter((c) => c.tipo_origen === 'calculado').length + ' calculadas';
                 $('badge_n_campos').textContent = catalogoCampos.length;
 
@@ -2208,7 +2245,7 @@
                                 const actual = inputRutaDestino.value.trim();
                                 inputRutaDestino.value = actual === '' ? ruta : actual + '\n' + ruta;
                             } else if (inputRutaDestino.tagName === 'SELECT') {
-                                // Selector de la pestaña Reglas: se reconstruyen las
+                                // Selector de rutas: se reconstruyen las
                                 // opciones con la ruta elegida (aunque no estuviera en la
                                 // lista) y se deja seleccionada.
                                 inputRutaDestino.innerHTML = opcionesRuta(ruta);
@@ -2275,52 +2312,6 @@
                 }
             }
 
-            // -------------------------------------------------- mapeo de reglas
-
-            function opcionesValorRegla(regla, campo) {
-                // El valor destino depende de la columna: no todas admiten texto
-                // libre. `razon_finalizacion` se compara exacto contra
-                // razones_finalizacion.name; las banderas (error_tecnico_llamada,
-                // conductor_cuelga, conductor_no_contesta) y `entro_llamada` son
-                // tinyint en `llamadas`: solo 1 / 0 / vacío.
-                const cfg = catalogos.opciones_valor ? catalogos.opciones_valor[campo] : null;
-                const actual = String(regla.valor_destino || '');
-
-                if (!cfg || cfg.tipo === 'texto') {
-                    return '<input type="text" class="form-control form-control-sm in-valor-destino" value="'
-                        + esc(actual) + '" title="' + esc((cfg && cfg.nota) || '') + '">';
-                }
-
-                let opciones;
-
-                if (cfg.tipo === 'razones') {
-                    opciones = catalogos.razones.map((r) => ({
-                        valor: r.name,
-                        texto: r.name + ' — ' + r.nombre,
-                    }));
-                } else {
-                    opciones = cfg.opciones.map((v) => ({
-                        valor: v,
-                        texto: v === '' ? '(vacío)' : v,
-                    }));
-                }
-
-                // Si el valor guardado no está en el dominio, se agrega para no
-                // perderlo al guardar; se marca para que se vea que hay que revisarlo.
-                if (actual !== '' && !opciones.some((o) => o.valor === actual)) {
-                    opciones.unshift({
-                        valor: actual,
-                        texto: actual + ' (fuera de la lista, se conserva)',
-                    });
-                }
-
-                return '<select class="form-select form-select-sm in-valor-destino" title="'
-                    + esc(cfg.nota || '') + '">'
-                    + opciones.map((o) => '<option value="' + esc(o.valor) + '"'
-                        + (o.valor === actual ? ' selected' : '') + '>' + esc(o.texto) + '</option>').join('')
-                    + '</select>';
-            }
-
             /**
              * Opciones del selector de ruta disparador.
              *
@@ -2329,8 +2320,19 @@
              * va el valor que traía la llamada: es lo que hace fácil escribir la
              * condición sin adivinar.
              */
+            // Rutas que casi siempre se usan, para el buscador de la pestaña Campos.
+            const RUTAS_COMUNES = [
+                'metadata.termination_reason',
+                'metadata.phone_call.call_result',
+                'metadata.phone_call.direction',
+                'metadata.error.error_type',
+                'analysis.call_successful',
+                'has_audio',
+                'status',
+            ];
+
             function opcionesRuta(rutaActual) {
-                const comunes = catalogos.rutas_disparador.slice();
+                const comunes = RUTAS_COMUNES.slice();
                 const enComunes = new Set(comunes);
                 const descubiertas = Object.keys(rutasJson).sort().filter((r) => !enComunes.has(r));
 
@@ -2366,220 +2368,7 @@
                     ).join('');
                 }
 
-                document.querySelectorAll('#reglas_cuerpo tr[data-idx]').forEach((tr) => {
-                    const select = tr.querySelector('.in-ruta');
-                    if (!select) return;
 
-                    const elegido = select.value;
-                    select.innerHTML = opcionesRuta(elegido);
-                    select.value = elegido;
-                });
-            }
-
-            /**
-             * Un color por columna destino, para distinguirlas de un vistazo en la
-             * tabla de reglas. Son colores fijos (no clases) porque hacen falta más
-             * de los 8 contextuales de Bootstrap, y dos columnas distintas no pueden
-             * parecer la misma.
-             */
-            const COLOR_COLUMNA = {
-                type: '#0dcaf0',
-                razon_finalizacion: '#0d6efd',
-                entro_llamada: '#198754',
-                error_tecnico_llamada: '#dc3545',
-                conductor_cuelga: '#ffc107',
-                conductor_no_contesta: '#fd7e14',
-                error_origen: '#adb5bd',
-            };
-
-            function colorColumna(campo) {
-                return COLOR_COLUMNA[campo] || '#6c757d';
-            }
-
-            /** Pinta la fila y el selector de columna con el color de esa columna. */
-            function pintarColorColumna(tr) {
-                const select = tr.querySelector('.in-campo');
-                if (!select) return;
-
-                const color = colorColumna(select.value);
-                tr.style.borderLeft = '4px solid ' + color;
-                select.style.borderColor = color;
-                select.style.color = color;
-                select.style.fontWeight = '600';
-
-                const celdaValor = tr.querySelector('[data-celda-valor]');
-                if (celdaValor) celdaValor.style.borderLeft = '2px solid ' + color;
-            }
-
-            /** Leyenda de colores encima de la tabla de reglas. */
-            function renderLeyendaReglas() {
-                const leyenda = $('leyenda_reglas');
-                if (!leyenda) return;
-
-                leyenda.innerHTML = catalogos.columnas_regla.map((campo) =>
-                    '<span class="badge me-1 mb-1" style="background:' + colorColumna(campo)
-                    + ';color:#fff;font-weight:600">' + esc(campo) + '</span>'
-                ).join('');
-            }
-
-            /** Las condiciones de "vacío" no comparan contra un valor. */
-            function comparacionSinValor(comparacion) {
-                return comparacion === 'vacio' || comparacion === 'no_vacio';
-            }
-
-            /** "en otro caso" no mira ninguna ruta: solo el orden (prioridad). */
-            function comparacionSinRuta(comparacion) {
-                return comparacion === 'else';
-            }
-
-            function renderReglas() {
-                const cuerpo = $('reglas_cuerpo');
-                if (!cuerpo) return;
-
-                const deshabilitado = PUEDE_EDITAR ? '' : ' disabled';
-
-                renderLeyendaReglas();
-
-                cuerpo.innerHTML = catalogoReglas.map((r, i) => {
-                    return '<tr data-idx="' + i + '" data-id="' + (r.id || '') + '">'
-                        + '<td><input type="number" class="form-control form-control-sm in-prioridad" '
-                        + 'value="' + esc(r.prioridad) + '" style="width:70px'
-                        + (comparacionSinRuta(r.comparacion) ? ';border-color:#ffc107' : '') + '"'
-                        + (comparacionSinRuta(r.comparacion)
-                            ? ' title="«En otro caso» debe ir AL FINAL: si tiene prioridad menor que otra regla de esta columna, la anula"'
-                            : '')
-                        + deshabilitado + '></td>'
-                        + '<td><div class="d-flex gap-1 align-items-start">'
-                        + '<select class="form-select form-select-sm in-ruta"'
-                        + (comparacionSinRuta(r.comparacion)
-                            ? ' disabled title="«En otro caso» no compara ninguna ruta: se aplica cuando ninguna otra regla de esta columna cumplió"'
-                            : deshabilitado)
-                        + '>'
-                        + opcionesRuta(r.ruta_origen)
-                        + '</select>'
-                        + '<button type="button" class="btn btn-outline-info btn-sm btn-buscar-ruta-regla"'
-                        + (comparacionSinRuta(r.comparacion) ? ' disabled' : deshabilitado)
-                        + ' title="Buscar la ruta disparador en el JSON de una llamada">'
-                        + '<i class="bi bi-search"></i></button>'
-                        + '</div></td>'
-                        + '<td><select class="form-select form-select-sm in-comparacion"' + deshabilitado + '>'
-                        + opcionesSelect(catalogos.comparaciones, r.comparacion) + '</select></td>'
-                        + '<td><input type="text" class="form-control form-control-sm in-valor-origen" value="'
-                        + esc(r.valor_origen || '') + '"'
-                        + (comparacionSinValor(r.comparacion) ? ' disabled title="Esta condición no compara un valor"' : deshabilitado)
-                        + '></td>'
-                        + '<td><select class="form-select form-select-sm in-campo"' + deshabilitado + '>'
-                        + catalogos.columnas_regla.map((x) => '<option value="' + esc(x) + '"'
-                            + (String(r.campo_destino) === String(x) ? ' selected' : '') + '>' + esc(x)
-                            + '</option>').join('')
-                        + '</select></td>'
-                        + '<td data-celda-valor>' + opcionesValorRegla(r, r.campo_destino) + '</td>'
-                        + '<td class="text-center"><input type="checkbox" class="form-check-input in-activo"'
-                        + (r.activo ? ' checked' : '') + deshabilitado + '></td>'
-                        + '<td class="text-center">'
-                        + '<button type="button" class="btn btn-outline-danger btn-sm btn-borrar-regla"'
-                        + ' title="Quitar la regla"' + deshabilitado + '><i class="bi bi-trash"></i></button>'
-                        + '</td>'
-                        + '</tr>';
-                }).join('');
-
-                cuerpo.querySelectorAll('tr[data-idx]').forEach((tr) => {
-                    pintarColorColumna(tr);
-
-                    tr.querySelector('.btn-borrar-regla').addEventListener('click', () => borrarRegla(tr));
-
-                    // Lupa: buscar la ruta disparador en el JSON real
-                    tr.querySelector('.btn-buscar-ruta-regla').addEventListener('click', () => {
-                        abrirSelectorRutas(
-                            tr.querySelector('.in-ruta'),
-                            'Ruta disparador de la regla (prioridad ' + tr.querySelector('.in-prioridad').value + ')'
-                        );
-                    });
-
-                    tr.querySelector('.in-campo').addEventListener('change', () => {
-                        pintarColorColumna(tr);
-
-                        const idx = Number(tr.dataset.idx);
-                        const celda = tr.querySelector('[data-celda-valor]');
-                        const datos = leerReglaDeFila(tr);
-                        celda.innerHTML = opcionesValorRegla(
-                            {valor_destino: catalogoReglas[idx] ? catalogoReglas[idx].valor_destino : ''},
-                            datos.campo_destino
-                        );
-                    });
-
-                    // Al elegir la ruta, si el valor esta vacio se propone el que trajo
-                    // la llamada: es casi siempre lo que se quiere comparar.
-                    tr.querySelector('.in-ruta').addEventListener('change', (ev) => {
-                        const entrada = tr.querySelector('.in-valor-origen');
-                        if (!entrada || entrada.disabled || entrada.value !== '') return;
-
-                        const dato = rutasJson[ev.target.value];
-                        if (dato && dato.valor !== '') entrada.value = dato.valor;
-                    });
-
-                    // "está vacío" / "no está vacío" no comparan contra un valor, y
-                    // "en otro caso" no compara ninguna ruta: se deshabilitan para
-                    // que no confundan.
-                    tr.querySelector('.in-comparacion').addEventListener('change', (ev) => {
-                        const aplicaValor = !comparacionSinValor(ev.target.value);
-                        const aplicaRuta = !comparacionSinRuta(ev.target.value);
-
-                        const valor = tr.querySelector('.in-valor-origen');
-                        if (valor) {
-                            valor.disabled = !aplicaValor;
-                            valor.title = aplicaValor ? '' : 'Esta condición no compara un valor';
-                        }
-
-                        const ruta = tr.querySelector('.in-ruta');
-                        if (ruta) {
-                            ruta.disabled = !aplicaRuta;
-                            ruta.title = aplicaRuta
-                                ? ''
-                                : '«En otro caso» no compara ninguna ruta: se aplica cuando ninguna otra regla de esta columna cumplió';
-                        }
-
-                        const lupa = tr.querySelector('.btn-buscar-ruta-regla');
-                        if (lupa) lupa.disabled = !aplicaRuta;
-                    });
-                });
-
-                $('badge_n_reglas').textContent = catalogoReglas.length;
-            }
-
-            function leerReglaDeFila(tr) {
-                return {
-                    id: tr.dataset.id ? Number(tr.dataset.id) : null,
-                    prioridad: Number(tr.querySelector('.in-prioridad').value) || 100,
-                    ruta_origen: tr.querySelector('.in-ruta').value,
-                    comparacion: tr.querySelector('.in-comparacion').value,
-                    valor_origen: tr.querySelector('.in-valor-origen').value,
-                    campo_destino: tr.querySelector('.in-campo').value,
-                    valor_destino: tr.querySelector('.in-valor-destino').value,
-                    activo: tr.querySelector('.in-activo').checked,
-                };
-            }
-
-            function borrarRegla(tr) {
-                if (tr.dataset.id) reglasEliminar.push(Number(tr.dataset.id));
-
-                const idx = Number(tr.dataset.idx);
-                catalogoReglas.splice(idx, 1);
-                renderReglas();
-            }
-
-            function agregarRegla() {
-                catalogoReglas.push({
-                    id: null,
-                    prioridad: 100,
-                    ruta_origen: catalogos.rutas_disparador[0] || 'metadata.termination_reason',
-                    comparacion: 'igual',
-                    valor_origen: '',
-                    campo_destino: catalogos.columnas_regla[0] || 'razon_finalizacion',
-                    valor_destino: catalogos.razones.length ? catalogos.razones[0].name : '',
-                    activo: true,
-                });
-                renderReglas();
             }
 
             // -------------------------------------------------------- cargar mapeo
@@ -2596,22 +2385,21 @@
 
                     catalogoAgentes = datos.agentes || [];
                     catalogoCampos = datos.campos || [];
-                    catalogoReglas = datos.reglas || [];
+
                     catalogoOpciones = datos.opciones || [];
                     catalogos = {
                         transformaciones: datos.transformaciones || {},
                         comparaciones: datos.comparaciones || {},
-                        razones: datos.razones || [],
-                        columnas_regla: datos.columnas_regla || [],
-                        rutas_disparador: datos.rutas_disparador || [],
-                        opciones_valor: datos.opciones_valor || {},
+
+
+
                         columnas_max: datos.columnas_max || {},
                     };
-                    reglasEliminar = [];
+
 
                     renderEquivalencias();
                     renderCampos();
-                    renderReglas();
+
                     renderPolitica();
                     renderListaAsistentes();
                     actualizarEtiquetaAsistentes();
@@ -2763,16 +2551,12 @@
                     });
                 });
 
-                const reglas = [];
-                document.querySelectorAll('#reglas_cuerpo tr[data-idx]').forEach((tr) => {
-                    reglas.push(leerReglaDeFila(tr));
-                });
 
+                // Lo que se guarda: asistentes, campos y políticas. Las reglas ya no
+                // existen (lo demás lo decide `ProcesarLlamadaDani`).
                 const cuerpo = {
                     agentes: agentes,
                     campos: leerCamposDeTabla(),
-                    reglas: reglas,
-                    reglas_eliminar: reglasEliminar,
                     opciones: leerOpcionesDeTabla(),
                 };
 
@@ -2804,13 +2588,13 @@
 
                     catalogoAgentes = datos.agentes || catalogoAgentes;
                     catalogoCampos = datos.campos || catalogoCampos;
-                    catalogoReglas = datos.reglas || catalogoReglas;
+
                     catalogoOpciones = datos.opciones || catalogoOpciones;
-                    reglasEliminar = [];
+
 
                     renderEquivalencias();
                     renderCampos();
-                    renderReglas();
+
                     renderPolitica();
                     renderListaAsistentes();
                     actualizarEtiquetaAsistentes();
@@ -2820,9 +2604,7 @@
                     const r = datos.resumen || {};
                     equivMensaje('ok', 'Guardado · asistentes: ' + (r.asistentes || 0)
                         + ' · campos: ' + (r.campos || 0)
-                        + ' · reglas: ' + ((r.reglas && r.reglas.actualizadas) || 0) + ' actualizadas, '
-                        + ((r.reglas && r.reglas.creadas) || 0) + ' nuevas, '
-                        + ((r.reglas && r.reglas.eliminadas) || 0) + ' borradas.'
+                        + '.'
                         + ' · política: ' + (r.opciones || 0) + ' opción(es).');
 
                 } catch (e) {
@@ -2859,9 +2641,8 @@
             const COLOR_ESTADO = {
                 campo: 'success',
                 constante: 'secondary',
-                regla: 'primary',
+                regla: 'warning',
                 defecto: 'warning',
-                sin_regla: 'warning',
                 calculado: 'dark',
             };
 
@@ -2896,58 +2677,35 @@
                         return;
                     }
 
+                    // Cada fila trae dos valores: lo que ya está procesado (Campos) y lo
+                    // que devolvió `procesarLlamada()`. Donde cambian, tu función tocó.
                     $('probar_cuerpo').innerHTML = (datos.filas || []).map((f) => {
-                        let celda;
+                        // Blinda contra respuestas de una version anterior de la vista
+                        // (pestaña cacheada): sin esto, `f.campos` undefined revienta.
+                        const texto = (valor) => (valor === null || valor === undefined ? '' : String(valor));
 
-                        // Largo real del valor: asi se ve si quedo en el tope de la
-                        // columna (255, por ejemplo) o si se recorto antes.
-                        const largo = f.valor === ''
-                            ? ''
-                            : '<span class="text-muted ms-1" style="font-size:10.5px">('
-                              + f.valor.length + ' car.)</span>';
+                        const celda = (valor) => {
+                            const v = texto(valor);
+                            if (v === '') return '<span class="text-muted">vacío</span>';
+                            if (v.length > 120) return '<pre class="valor-pre">' + esc(v) + '</pre>';
+                            return '<span style="font-family:monospace">' + esc(v) + '</span>';
+                        };
 
-                        if (f.valor === '') {
-                            celda = '<span class="text-muted">vacío</span>';
-                        } else if (f.campo === 'audio') {
-                            // el link lo sirve este backend; se ofrece escucharlo ahi mismo
-                            celda = '<a href="' + esc(f.valor) + '" target="_blank" rel="noopener" '
-                                + 'class="btn btn-outline-info btn-sm">'
-                                + '<i class="bi bi-play-circle"></i> Escuchar</a>'
-                                + '<div class="text-muted" style="font-size:10.5px">' + esc(f.valor) + '</div>';
-                        } else if (f.valor.length > 120) {
-                            // mensajes_conten puede pesar varios KB: no puede ir en una celda
-                            celda = '<pre class="valor-pre">' + esc(f.valor) + '</pre>' + largo;
-                        } else {
-                            celda = '<span style="font-family:monospace">' + esc(f.valor) + '</span>' + largo;
-                        }
+                        const cambia = texto(f.campos) !== texto(f.fila);
 
-                        return '<tr>'
+                        return '<tr' + (cambia ? ' class="table-warning"' : '') + '>'
                             + '<td><code class="small">' + esc(f.campo) + '</code></td>'
-                            + '<td>' + badge(f.estado, COLOR_ESTADO[f.estado] || 'secondary')
-                            + '<div class="text-muted" style="font-size:10.5px">' + esc(f.nota) + '</div></td>'
-                            + '<td class="small">' + celda + '</td>'
+                            + '<td class="small">' + celda(f.campos) + '</td>'
+                            + '<td class="small">' + celda(f.fila) + '</td>'
                             + '</tr>';
                     }).join('');
 
-                    const resumen = {};
-                    (datos.filas || []).forEach((f) => { resumen[f.estado] = (resumen[f.estado] || 0) + 1; });
-
-                    // Descubrimiento de rutas: con esto el selector de "ruta disparador"
-                    // deja de ser una lista fija y pasa a ofrecer las rutas reales.
-                    if (datos.rutas) {
-                        Object.assign(rutasJson, datos.rutas);
-                        refrescarSelectoresRutas();
-
-                        const total = Object.keys(rutasJson).length;
-                        const estado = $('rutas_json_estado');
-                        if (estado) {
-                            estado.textContent = total + ' rutas del JSON disponibles';
-                        }
-                    }
+                    const llenas = (datos.filas || []).filter((f) => f.fila !== '').length;
+                    const tocadas = (datos.filas || []).filter((f) => f.campos !== f.fila).length;
 
                     $('probar_estado').textContent = esc(datos.agente || '')
                         + ' · ' + esc(datos.inicio_local || '')
-                        + ' · ' + Object.keys(resumen).map((k) => k + ': ' + resumen[k]).join(' · ');
+                        + ' · ' + llenas + ' columnas con valor · ' + tocadas + ' cambiadas por tu función';
 
                 } catch (e) {
                     $('probar_error').textContent = 'No se pudo probar: ' + e.message;
@@ -3041,7 +2799,6 @@
             $('btn_abrir_equivalencias').addEventListener('click', abrirEquivalencias);
             $('btn_equiv_guardar').addEventListener('click', guardarTodo);
             $('btn_equiv_sincronizar').addEventListener('click', sincronizarAsistentes);
-            $('btn_regla_nueva').addEventListener('click', agregarRegla);
             $('btn_probar').addEventListener('click', probarMapeo);
 
             // filtro de columnas en la pestana Campos
@@ -3055,7 +2812,6 @@
             if (!PUEDE_EDITAR) {
                 $('btn_equiv_guardar').classList.add('d-none');
                 $('btn_equiv_sincronizar').classList.add('d-none');
-                $('btn_regla_nueva').classList.add('d-none');
             } else {
                 // Importar exige el permiso `importar eleven labs`
                 $('btn_importar_lote').classList.remove('d-none');

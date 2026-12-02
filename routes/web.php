@@ -408,9 +408,20 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/', [ElevenLabsController::class, 'main'])->name('elevenlabs.main')
             ->middleware('permission:ver eleven labs');
 
+        // Documentacion del modulo: las tablas que usa el codigo y los .md de
+        // z-eleven-labs/, todo en HTML dentro de la aplicacion.
+        Route::get('/documentacion', [ElevenLabsController::class, 'documentacion'])
+            ->name('elevenlabs.documentacion')
+            ->middleware('permission:ver eleven labs');
+
         // JSON del rango pedido: listado crudo de la API (con cursor)
         Route::get('/conversaciones', [ElevenLabsController::class, 'conversaciones'])
             ->name('elevenlabs.conversaciones')
+            ->middleware('permission:ver eleven labs');
+        // Resultado del marcado por llamada (columna "Call Result" de la tabla).
+        // El listado de la API no lo trae: se pide el detalle por tanda.
+        Route::get('/resultados', [ElevenLabsController::class, 'resultados'])
+            ->name('elevenlabs.resultados')
             ->middleware('permission:ver eleven labs');
 
         // JSON completo de UNA conversacion, para el modal "Ver JSON"

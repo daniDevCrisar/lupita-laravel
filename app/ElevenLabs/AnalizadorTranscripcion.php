@@ -43,6 +43,9 @@ class AnalizadorTranscripcion
         'NO SE PUEDE COMPLETAR SU LLAMADA', 'EL NUMERO AL QUE LLAMA', 'NUMERO DE TELEFONO',
     ];
 
+    private const BUZON_IA_FUERTES=['USTED ES EL CLIENTE','ESPERANDO POR UN REPRESENTANTE','GRACIAS POR SU PACIENCIA','APENAS PUEDO ESCUCHARTE','SI ALGUIEN DIJO LA SEMANA PASADA',
+    'NO TE ENTENDI ME LO PODRIAS REPETIR','LO SIENTO NO PUDE ENTENDER'];
+
     private const OPERADORES = [
         'MOVISTAR', 'CLARO', 'TELCEL', 'ENTEL', 'TIGO', 'PERSONAL', 'BITEL', 'WIN', 'DIGITEL',
     ];
@@ -156,8 +159,14 @@ class AnalizadorTranscripcion
         // al umbral, igual que el original.
         if ($this->esBuzon($textoUsuario)) {
             $this->analisis_transcripcion = 'BUZON';
-
             return;
+        }
+
+        foreach (self::BUZON_IA_FUERTES as $frase){
+            if (str_contains($textoUsuario, $frase)) {
+                $this->analisis_transcripcion = 'BUZON IA';
+                return;
+            }
         }
 
         $this->sintaxis($textoUsuario);

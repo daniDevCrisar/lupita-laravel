@@ -158,7 +158,12 @@ class DBTmpLotes
 
     public static function normalizar($t , $nombres=true) {
         $t = strtoupper($t);
-        $t = iconv('UTF-8', 'ASCII//TRANSLIT', $t); // quita tildes
+        // $t = iconv('UTF-8', 'ASCII//TRANSLIT', $t); // quita tildes
+        // Se cambia iconv por el transliterador de intl: iconv devuelve FALSE y
+        // revienta la peticion con cualquier caracter que no sepa convertir (paso
+        // con un conductor que traia una 'О' cirilica en el nombre). Este pasa
+        // tildes, enie, cirilico y griego a ASCII sin fallar.
+        $t = transliterator_transliterate('Any-Latin; Latin-ASCII', $t) ?: $t; // quita tildes
 
         // Eliminar palabras completas con límites de palabra (\b)
         if ($nombres){

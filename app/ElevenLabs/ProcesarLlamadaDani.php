@@ -122,62 +122,87 @@ class ProcesarLlamadaDani
 
     public function procesarLlamada(array $json, array $llamadaConCampos): array
     {
-        $result_call= $json['metadata']['phone_call']['call_result'] ?? '';
-        $error_type=$json['metadata']['error']['error_type'] ?? '';
-        // el motivo de fin dice QUIÉN cerró la llamada; viene en mayúsculas y sin
-        // guiones para compararlo (así "Worker not available" y
-        // "CALL.IN-PROGRESS.ERROR-VAPIFAULT-WORKER-NOT-AVAILABLE" son lo mismo)
-        $motivo = mb_strtoupper(trim((string) ($json['metadata']['termination_reason'] ?? '')));
-        $motivo_plano = str_replace(['-', '_'], ' ', $motivo);
+        // ------------------------------------------------ las 5 variables claves
+        // (siempre con ?? '' : el JSON puede no traer el campo, o traerlo en null)
+        $result_call = $json['metadata']['phone_call']['call_result'] ?? '';
+        $error_type = $json['metadata']['error']['error_type'] ?? '';
+        $motivo_terminacion = $json['metadata']['termination_reason'] ?? '';
+        $status = $json['status'] ?? '';
+        $transcripcion_ia = $json['analysis']['transcript_summary'] ?? '';
 
+        // EN TODOS LOS CASOS DONDE NO SE ESPECIFICA Q NO COLGO
+        $llamadaConCampos['conductor_cuelga'] = 0;
         // 1 primero calcular entrada o salida de llamada
-        if ($json['metadata']['phone_call']['direction']==='outbound')
-            $llamadaConCampos['type']= 'OUTBOUNDPHONECALL';
-        else $llamadaConCampos['type']= 'INBOUNDPHONECALL';
+        if (($json['metadata']['phone_call']['direction'] ?? '') === 'outbound')
+            $llamadaConCampos['type'] = 'OUTBOUNDPHONECALL';
+        else $llamadaConCampos['type'] = 'INBOUNDPHONECALL';
 
         // 2 calculamos si la llamada entro
         if (in_array($result_call, ['voicemail', 'answered'])) {
             $llamadaConCampos['entro_llamada'] = 1;
         } else $llamadaConCampos['entro_llamada'] = 0;
 
-        if ($result_call==='no-answer') {
+        if ($result_call === 'no_answer') {
             $llamadaConCampos['conductor_no_contesta'] = 1;
+            $llamadaConCampos['error_origen'] = 0; // conductor
+            $llamadaConCampos['razon_finalizacion'] = 'CUSTOMER-DID-NOT-ANSWER';
         } else $llamadaConCampos['conductor_no_contesta'] = 0;
 
-        //EN TODOS LOS CASOS DONDE NO SE ESPECIFICA Q NO COLGO
-        $llamadaConCampos['conductor_cuelga'] = 0;
 
-        // quien cerro la llamada, segun la plataforma
-        // (todo esto solo si la razon sigue vacia: gana la primera condicion)
-
-        // 4.1 la IA termino su guion y colgo ella
-        if ($llamadaConCampos['razon_finalizacion'] === '' && str_contains($motivo_plano, 'END CALL TOOL')) {
-            $llamadaConCampos['razon_finalizacion'] = 'ASSISTANT-ENDED-CALL';
-            $llamadaConCampos['error_origen'] = 0;
-        }
-
-        // 4.2 la IA detecto buzon y colgo
-        if ($llamadaConCampos['razon_finalizacion'] === '' && str_contains($motivo_plano, 'VOICEMAIL DETECTION')) {
-            $llamadaConCampos['razon_finalizacion'] = 'ASSISTANT-ENDED-CALL';
-            $llamadaConCampos['error_origen'] = 0;
-            $llamadaConCampos['buzon_de_voz'] = 1;
-        }
-
-        // 4.3 el conductor colgo
-        if ($llamadaConCampos['razon_finalizacion'] === '' && str_contains($motivo_plano, 'ENDED BY REMOTE PARTY')) {
-            $llamadaConCampos['razon_finalizacion'] = 'CUSTOMER-ENDED-CALL';
+        if ($result_call === 'busy') {
+            $llamadaConCampos['razon_finalizacion'] = 'CUSTOMER-BUSY';
             $llamadaConCampos['error_origen'] = 0; // conductor
-            $llamadaConCampos['conductor_cuelga'] = 1;
+            $llamadaConCampos['conductor_no_contesta'] = 1;
         }
 
-        // 4.4 se desconecto el cliente: se corta la llamada
-        //   sin voz del conductor -> se cayo la red (error de red)
-        //   con voz del conductor  -> mala señal de su lado (conductor)
+        // 3 el motivo de fin y el error_origen, EN ORDEN: gana el primero que se
+        //   cumple. Cada if solo escribe si `razon_finalizacion` sigue vacia.
+        //   Los motivos se comparan TAL CUAL vienen del JSON.
+
+        // 3.1 la llamada nunca se pudo marcar (SIP 484, 404, 500, 1011)
+        if ($llamadaConCampos['razon_finalizacion'] === '' && $error_type === 'call_initialization_error') {
+            $llamadaConCampos['razon_finalizacion'] = 'TWILIO-FAILED-TO-CONNECT-CALL';
+            $llamadaConCampos['error_origen'] = 2; // red
+        }
+
+        // 3.2 error telefonico de la plataforma
+        if ($llamadaConCampos['razon_finalizacion'] === '' && $error_type === 'telephony_error') {
+            $llamadaConCampos['razon_finalizacion'] = 'TWILIO-FAILED-TO-CONNECT-CALL';
+            $llamadaConCampos['error_origen'] = 2; // red
+        }
+
+        // 3.3 se contesto pero la IA no logro responder: fallo de la IA
         if ($llamadaConCampos['razon_finalizacion'] === ''
-            && ($error_type === 'client_disconnected' || str_contains($motivo_plano, 'NO USER MESSAGE'))) {
-            if ($this->habloElConductor($json)) {
+            && ($error_type === 'llm_error' || str_contains($motivo_terminacion, 'All LLMs have failed'))) {
+            $llamadaConCampos['razon_finalizacion'] = 'ASSISTANT-ENDED-CALL';
+            $llamadaConCampos['error_origen'] = 1; // ia
+            $llamadaConCampos['entro_llamada'] = 1;
+
+            if ($llamadaConCampos['audio_duracion'] !== '0') {
+                $llamadaConCampos['ia_se_confunde'] = 1;
+            }
+        }
+
+        // 3.4 el cliente se desconecto: se corto la llamada
+        if ($llamadaConCampos['razon_finalizacion'] === ''
+            && ($error_type === 'client_disconnected'
+                || str_contains($motivo_terminacion, 'No user message received'))) {
+
+            // miramos si el conductor alcanzo a hablar (turnos role=user con texto)
+            $hablo_conductor = false;
+
+            foreach (($json['transcript'] ?? []) as $turno) {
+                if (($turno['role'] ?? '') === 'user'
+                    && trim((string) ($turno['original_message'] ?? $turno['message'] ?? '')) !== '') {
+                    $hablo_conductor = true;
+                    break;
+                }
+            }
+
+            // con voz -> se corto por el conductor (mala señal); sin voz -> error de red
+            if ($hablo_conductor) {
                 $llamadaConCampos['razon_finalizacion'] = 'CUSTOMER-ENDED-CALL';
-                $llamadaConCampos['error_origen'] = 0;
+                $llamadaConCampos['error_origen'] = 0; // conductor
                 $llamadaConCampos['conductor_mala_senal'] = 1;
                 $llamadaConCampos['conductor_cuelga'] = 1;
             } else {
@@ -186,43 +211,64 @@ class ProcesarLlamadaDani
             }
         }
 
-        // 4.5 al agente le falto una variable de la plantilla: no arranco
-        if ($llamadaConCampos['razon_finalizacion'] === '' && str_contains($motivo_plano, 'MISSING REQUIRED DYNAMIC VARIABLES')) {
+        // 3.5 la IA termino su guion y colgo ella
+        if ($llamadaConCampos['razon_finalizacion'] === ''
+            && str_contains($motivo_terminacion, 'end_call tool was called')) {
+            $llamadaConCampos['razon_finalizacion'] = 'ASSISTANT-ENDED-CALL';
+            $llamadaConCampos['error_origen'] = 0;
+        }
+
+        // 3.6 la IA detecto buzon y colgo
+        if ($llamadaConCampos['razon_finalizacion'] === ''
+            && str_contains($motivo_terminacion, 'voicemail_detection tool was called')) {
+            $llamadaConCampos['razon_finalizacion'] = 'ASSISTANT-ENDED-CALL';
+            $llamadaConCampos['error_origen'] = 0;
+            $llamadaConCampos['buzon_de_voz'] = 1;
+        }
+
+        // 3.7 el conductor colgo
+        if ($llamadaConCampos['razon_finalizacion'] === ''
+            && str_contains($motivo_terminacion, 'Call ended by remote party')) {
+            $llamadaConCampos['razon_finalizacion'] = 'CUSTOMER-ENDED-CALL';
+            $llamadaConCampos['error_origen'] = 0; // conductor
+            $llamadaConCampos['conductor_cuelga'] = 1;
+        }
+
+        // 3.8 al agente le falto una variable de la plantilla: no arranco
+        if ($llamadaConCampos['razon_finalizacion'] === ''
+            && str_contains($motivo_terminacion, 'Missing required dynamic variables')) {
             $llamadaConCampos['razon_finalizacion'] = 'CALL.IN-PROGRESS.ERROR-VAPIFAULT-WORKER-NOT-AVAILABLE';
             $llamadaConCampos['error_origen'] = 3; // sistema
             $llamadaConCampos['error_tecnico_llamada'] = 1;
             $llamadaConCampos['analisis_transcripcion'] = "FALTA VARIABLES EN LA LLAMADA";
         }
 
-        // 4.6 la plataforma no tenia quien atendiera la llamada
-        if ($llamadaConCampos['razon_finalizacion'] === '' && str_contains($motivo_plano, 'WORKER NOT AVAILABLE')) {
+        // 3.9 la plataforma no tenia quien atendiera la llamada
+        if ($llamadaConCampos['razon_finalizacion'] === ''
+            && (str_contains($motivo_terminacion, 'Worker not available')
+                || str_contains($motivo_terminacion, 'CALL.IN-PROGRESS.ERROR-VAPIFAULT-WORKER-NOT-AVAILABLE'))) {
             $llamadaConCampos['razon_finalizacion'] = 'CALL.IN-PROGRESS.ERROR-VAPIFAULT-WORKER-NOT-AVAILABLE';
             $llamadaConCampos['error_origen'] = 3;
             $llamadaConCampos['error_tecnico_llamada'] = 1;
             $llamadaConCampos['analisis_transcripcion'] = "NO SE ASIGNO EL PROCESO A NINGUN WORKER";
         }
 
-        // 4.7 se alcanzo el tope de duracion
+        // 3.10 error de una herramienta o del sistema
         if ($llamadaConCampos['razon_finalizacion'] === ''
-            && (str_contains($motivo_plano, 'MAX DURATION') || str_contains($motivo_plano, 'TIMEOUT'))) {
+            && ($error_type === 'tool_error' || $error_type === 'system_error')) {
+            $llamadaConCampos['razon_finalizacion'] = 'CALL.IN-PROGRESS.ERROR-VAPIFAULT-WORKER-NOT-AVAILABLE';
+            $llamadaConCampos['error_origen'] = 3; // sistema
+            $llamadaConCampos['error_tecnico_llamada'] = 1;
+            $llamadaConCampos['analisis_transcripcion'] = "ERROR EN TOOL O EN EL SISTEMA";
+        }
+
+        // 3.11 se alcanzo el tope de duracion
+        if ($llamadaConCampos['razon_finalizacion'] === ''
+            && (str_contains($motivo_terminacion, 'Call exceeded max duration')
+                || str_contains($motivo_terminacion, 'timeout'))) {
             $llamadaConCampos['razon_finalizacion'] = 'EXCEEDED-MAX-DURATION';
-            $llamadaConCampos['error_origen'] = '1';
+            $llamadaConCampos['error_origen'] = '';
             $llamadaConCampos['error_tecnico_llamada'] = '';
-        }
-
-        // 5 que dijo twilio del marcado (para las llamadas que se quedaron sin cerrar)
-        if ($llamadaConCampos['razon_finalizacion'] === '' && $result_call === 'no_answer') {
-            $llamadaConCampos['razon_finalizacion'] = 'CUSTOMER-DID-NOT-ANSWER';
-            $llamadaConCampos['error_origen'] = 0; // conductor
-            $llamadaConCampos['conductor_no_contesta'] = 1;
-            $llamadaConCampos['conductor_cuelga'] = 0;
-        }
-
-        if ($llamadaConCampos['razon_finalizacion'] === '' && $result_call === 'busy') {
-            $llamadaConCampos['razon_finalizacion'] = 'CUSTOMER-BUSY';
-            $llamadaConCampos['error_origen'] = 0; // conductor
-            $llamadaConCampos['conductor_no_contesta'] = 1;
-            $llamadaConCampos['conductor_cuelga'] = 0;
         }
 
         // call_result = failed: Twilio no logro conectar el marcado.
@@ -233,139 +279,42 @@ class ProcesarLlamadaDani
         //     failed    -> failed 2 · answered 1
         // Si ya cerro (done) esto NO es "no conecto": sigue bajando por las demas.
         if ($llamadaConCampos['razon_finalizacion'] === '' && $result_call === 'failed'
-            && in_array($json['status'] ?? '', ['initiated', 'in-progress', 'processing', 'failed'], true)) {
-            //se quedo en initiated pero si se contesto error en la plataforma
-            if ($result_call==='answered') {
-                $llamadaConCampos['razon_finalizacion'] = 'CALL.IN-PROGRESS.ERROR-VAPIFAULT-WORKER-NOT-AVAILABLE';
-                $llamadaConCampos['error_origen'] = 3; // sistema
-                $llamadaConCampos['error_tecnico_llamada'] = 1;
-                $llamadaConCampos['analisis_transcripcion'] = "ELEVENT LAB NO LO PROCESO SI HUBO RESPUES DEL CONDUCTOR";
-            }
-
-//            $llamadaConCampos['razon_finalizacion'] = 'TWILIO-FAILED-TO-CONNECT-CALL';
-//            $llamadaConCampos['error_origen'] = 2; // red
+            && in_array($status, ['initiated', 'in-progress', 'processing', 'failed'], true)) {
+            $llamadaConCampos['razon_finalizacion'] = 'TWILIO-FAILED-TO-CONNECT-CALL';
+            $llamadaConCampos['error_origen'] = 2; // red
+            $llamadaConCampos['conductor_no_contesta'] = 0;
+            $llamadaConCampos['conductor_cuelga'] = 0;
         }
 
         // call_result = voicemail: el telefono contesto pero era el buzon
         if ($llamadaConCampos['razon_finalizacion'] === '' && $result_call === 'voicemail') {
-            $llamadaConCampos['razon_finalizacion'] = 'ASSISTANT-ENDED-CALL';
+            $llamadaConCampos['razon_finalizacion'] = 'CUSTOMER-DID-NOT-ANSWER';
             $llamadaConCampos['error_origen'] = 0; // conductor
             $llamadaConCampos['buzon_de_voz'] = 1;
         }
 
-        // 6 la llamada se quedo sin cerrar (vencida): paso el limite de minutos
-//        if ($llamadaConCampos['razon_finalizacion'] === '' && $this->estaVencida($json)) {
-//            $llamadaConCampos['razon_finalizacion'] = 'CALL.IN-PROGRESS.ERROR-VAPIFAULT-WORKER-NOT-AVAILABLE';
-//            $llamadaConCampos['error_origen'] = 3; // sistema
-//            $llamadaConCampos['error_tecnico_llamada'] = 1;
-//        }
-
-        // 7 la IA no pudo generar el resumen: hubo duracion y costo pero nada que analizar
-//        dd($json['analysis']['transcript_summary'] );
-
-        //  calculamos el error_origen
-        //error de inicializacion error mas de la red q del sistema
-        // son ambos pero no puede convivir con mi tabla asi q le dare
-        // error telefonico
-        if ($error_type ==='call_initialization_error'){
-            $llamadaConCampos['razon_finalizacion']='TWILIO-FAILED-TO-CONNECT-CALL';
-            $llamadaConCampos['error_origen']= 2; // error de red
-        }
-
-        // se contesto llamada pero ia no logra generar voz error de ia
-        if ( ($error_type==='llm_error' || str_contains($motivo_plano, 'LLMS HAVE FAILED'))
-            && $llamadaConCampos['audio_duracion'] !== '0'){
-            $llamadaConCampos['razon_finalizacion']='ASSISTANT-ENDED-CALL';
-            $llamadaConCampos['error_origen']= 1;
-            $llamadaConCampos['entro_llamada'] = 1;
-            $llamadaConCampos['ia_se_confunde']=1;
-        }
-
-        if ($error_type==='telephony_error') {
-            $llamadaConCampos['razon_finalizacion']='TWILIO-FAILED-TO-CONNECT-CALL';
-            $llamadaConCampos['error_origen']= 2;
-        }
-
-        if ($error_type ==='tool_error' || $error_type ==='system_error'){
-            $llamadaConCampos['razon_finalizacion'] = 'CALL.IN-PROGRESS.ERROR-VAPIFAULT-WORKER-NOT-AVAILABLE';
-            $llamadaConCampos['error_origen'] = 3; // sistema
-            $llamadaConCampos['error_tecnico_llamada'] = 1;
-            $llamadaConCampos['analisis_transcripcion'] = "ERROR EN TOOL O EN EL SISTEMA";
-        }
-
-
-
-        if ($json['analysis']['transcript_summary']??'' ==="Summary couldn't be generated for this call.") {
+        // 5 la IA no pudo generar el resumen: hubo duracion y costo pero nada que analizar
+        if (str_contains($transcripcion_ia, "Summary couldn't be generated")
+                || str_contains($transcripcion_ia, 'Summary couldn’t be generated')) {
             $llamadaConCampos['razon_finalizacion'] = 'CALL.IN-PROGRESS.ERROR-VAPIFAULT-WORKER-NOT-AVAILABLE';
             $llamadaConCampos['error_origen'] = 3; // sistema
             $llamadaConCampos['error_tecnico_llamada'] = 1;
             $llamadaConCampos['analisis_transcripcion'] = 'SIN RESULT';
         }
 
-        // 8 si nada de lo anterior se cumplio, queda desconocido
+        // 6 si nada de lo anterior se cumplio, queda desconocido
         if ($llamadaConCampos['razon_finalizacion'] === '') {
             $llamadaConCampos['razon_finalizacion'] = 'UNKNOWN';
         }
 
-        // 9 el analizador de la transcripcion ya corrio antes de esta funcion:
+        // 7 el analizador de la transcripcion ya corrio antes de esta funcion:
         // si dijo BUZON, la bandera se enciende
-        if ($llamadaConCampos['analisis_transcripcion'] === 'BUZON') {
+        if ($llamadaConCampos['analisis_transcripcion'] === 'BUZON' or $llamadaConCampos['analisis_transcripcion'] === 'BUZON IA') {
             $llamadaConCampos['buzon_de_voz'] = 1;
         }
 
-        //dd($llamadaConCampos,$json);
         //---------obtener la transcripcion
 
         return $llamadaConCampos;
-    }
-
-    /**
-     * ¿El conductor alcanzó a hablar? Se mira la transcripción: algún turno suyo
-     * (`role = user`) con texto.
-     *
-     * OJO: NO se usa `has_user_audio`, que viene en true aunque la transcripción esté
-     * vacía (ese audio es ruido o silencio).
-     */
-    private function habloElConductor(array $json): bool
-    {
-        foreach ((array) ($json['transcript'] ?? []) as $turno) {
-            if (mb_strtolower(trim((string) ($turno['role'] ?? ''))) !== 'user') {
-                continue;
-            }
-
-            if (trim((string) ($turno['original_message'] ?? $turno['message'] ?? '')) !== '') {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * ¿La llamada se quedó sin cerrar? Usa la misma política de la pestaña Política:
-     * los estados que vencen y los minutos para dar por vencida.
-     */
-    private function estaVencida(array $json): bool
-    {
-        $opciones = app(\App\ElevenLabs\OpcionesElevenLabs::class);
-        $limite = $opciones->minutosParaVencer();
-
-        if ($limite <= 0) {
-            return false;
-        }
-
-        $estado = trim((string) ($json['status'] ?? ''));
-
-        if ($estado === '' || ! in_array($estado, $opciones->estadosQueVencen(), true)) {
-            return false;
-        }
-
-        $inicio = $json['metadata']['start_time_unix_secs'] ?? null;
-
-        if (! is_numeric($inicio) || (int) $inicio <= 0) {
-            return false;
-        }
-
-        return (int) floor((now()->timestamp - (int) $inicio) / 60) > $limite;
     }
 }

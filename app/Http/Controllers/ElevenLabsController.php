@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Database\DBColumns;
 use App\ElevenLabs\AgentesElevenLabs;
+use App\ElevenLabs\DocumentacionElevenLabs;
 use App\ElevenLabs\ElevenLabsClient;
 use App\ElevenLabs\ElevenLabsException;
 use App\ElevenLabs\MapeoTraduccion;
@@ -49,7 +50,44 @@ class ElevenLabsController extends Controller
         private readonly ResolvedorMapeo $resolvedor,
         private readonly TraductorElevenLabs $traductor,
         private readonly OpcionesElevenLabs $opciones,
+        private readonly DocumentacionElevenLabs $documentacion,
     ) {
+    }
+
+    // ------------------------------------------------------------ documentacion
+
+    /**
+     * «Eleven Labs → Documentación»: el contrato de `ProcesarLlamadaDani`, las 51
+     * columnas del lote y los documentos del módulo (`z-eleven-labs/*.md`).
+     *
+     * La tabla de columnas sale de la pestaña Campos (base de datos), no de la vista:
+     * si se cambia una equivalencia, la documentación lo refleja sola.
+     */
+    public function documentacion(Request $request)
+    {
+        $paginas = $this->documentacion->paginas();
+        $archivos = array_column($paginas, 'archivo');
+
+        $actual = (string) $request->query('doc', '');
+
+        if (! in_array($actual, $archivos, true)) {
+            $actual = $archivos[0] ?? '';
+        }
+
+        return view('elevenlabs.documentacion', [
+            'paginas' => $paginas,
+            'actual' => $actual,
+            'contenido' => $actual !== '' ? $this->documentacion->html($actual) : null,
+            'carpeta' => $this->documentacion->carpeta(),
+            'disponible' => $this->documentacion->disponible(),
+            'campos' => $this->camposParaJson(),
+            // Tabla histórica de cómo se calculaba el motivo de fin y el error_origen
+            // (17 condiciones, con la ruta del JSON y su equivalencia).
+            'condiciones' => $this->documentacion->referenciaRazon(),
+            'camposEntrada' => $this->documentacion->referenciaCampos(),
+            // Chuleta de rutas del JSON para escribir procesarLlamada().
+            'camposJson' => $this->documentacion->camposJson(),
+        ]);
     }
 
     // --------------------------------------------------------------------- main
@@ -190,8 +228,13 @@ class ElevenLabsController extends Controller
                 'agent_id' => $agentIdFila,
                 'agent_name' => (string) ($c['agent_name'] ?? ''),
                 'start_time_unix_secs' => (int) ($c['start_time_unix_secs'] ?? 0),
+                // El epoch de la API es UTC. Carbon 3 arma la fecha en UTC por
+                // defecto, asi que hay que pasarla a UTC-5 a mano (Peru no tiene
+                // horario de verano): antes la tabla mostraba la hora de Londres+0.
                 'inicio_local' => isset($c['start_time_unix_secs'])
-                    ? Carbon::createFromTimestamp((int) $c['start_time_unix_secs'])->format('Y-m-d H:i:s')
+                    ? Carbon::createFromTimestamp((int) $c['start_time_unix_secs'], 'UTC')
+                        ->subHours(5)
+                        ->format('Y-m-d H:i')
                     : '',
                 'call_duration_secs' => (int) ($c['call_duration_secs'] ?? 0),
                 'status' => (string) ($c['status'] ?? ''),
@@ -235,6 +278,35 @@ class ElevenLabsController extends Controller
                 // llamadas descartadas por ser de un asistente desactivado
                 'excluidas_inactivas' => $excluidasInactivas,
             ],
+        ]);
+    }
+
+    /**
+     * Resultado del marcado de varias llamadas, para la columna "Call Result".
+     *
+     * El listado de la API NO trae `call_result` (solo el detalle), asi que la
+     * tabla arranca con la columna en "…" y la rellena con esta consulta, por
+     * tandas. Las consultas de detalle no gastan creditos.
+     */
+    public function resultados(Request $request)
+    {
+        $datos = $request->validate([
+            'ids' => ['required', 'array', 'min:1', 'max:100'],
+            'ids.*' => ['required', 'string', 'max:64'],
+        ]);
+
+        try {
+            $resultados = $this->cliente->resultadosDeMarcado($datos['ids']);
+        } catch (ElevenLabsException $e) {
+            return response()->json([
+                'ok' => false,
+                'mensaje' => $this->mensajeError($e),
+            ], 422);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'resultados' => $resultados,
         ]);
     }
 
@@ -387,6 +459,11 @@ class ElevenLabsController extends Controller
 
     /**
      * Catalogo de equivalencias agente -> tipo de llamada, para el modal.
+     *
+     * YA NO SE USA (2026-12-02): el modal se llena con `POST /mapeo`, que trae
+     * asistentes + campos + políticas. Esta ruta quedó cuando el catálogo se pedía
+     * aparte; se deja para no romper nada, pero se puede borrar junto con su ruta
+     * `GET /eleven-labs/equivalencias` y su `urlEquivalencias` del blade.
      */
     public function equivalencias()
     {
@@ -410,13 +487,8 @@ class ElevenLabsController extends Controller
             'tipos' => AgentesElevenLabs::tiposLlamada(),
             'agentes' => $this->agentesParaJson(),
             'campos' => $this->camposParaJson(),
-            'reglas' => $this->reglasParaJson(),
             'transformaciones' => MapeoTraduccion::TRANSFORMACIONES,
-            'comparaciones' => MapeoTraduccion::COMPARACIONES,
             'razones' => $this->mapeo->razones(),
-            'columnas_regla' => $this->mapeo->columnasDeRegla(),
-            'rutas_disparador' => $this->mapeo->rutasDisparador(),
-            'opciones_valor' => $this->mapeo->opcionesValorDestino(),
             'columnas_destino' => DBColumns::tmpLotesDet(),
             // tope de cada columna de tmp_lotes_det, para que se vea en la pantalla
             'columnas_max' => $this->maximosDeColumna(),
@@ -475,18 +547,6 @@ class ElevenLabsController extends Controller
             'campos.*.valor_por_defecto' => ['nullable', 'string', 'max:255'],
             'campos.*.activo' => ['boolean'],
 
-            'reglas' => ['sometimes', 'array'],
-            'reglas.*.id' => ['nullable', 'integer'],
-            'reglas.*.ruta_origen' => ['required', 'string', 'max:200'],
-            'reglas.*.comparacion' => ['required', 'string', 'in:' . implode(',', array_keys(MapeoTraduccion::COMPARACIONES))],
-            'reglas.*.valor_origen' => ['nullable', 'string', 'max:255'],
-            'reglas.*.campo_destino' => ['required', 'string', 'max:64'],
-            'reglas.*.valor_destino' => ['required', 'string', 'max:255'],
-            'reglas.*.prioridad' => ['nullable', 'integer'],
-            'reglas.*.activo' => ['boolean'],
-
-            'reglas_eliminar' => ['sometimes', 'array'],
-            'reglas_eliminar.*' => ['integer'],
 
             // Pestana Politica: cada opcion puede venir como lista (casillas) o
             // como valor suelto (numero de minutos, motivo de fin elegido), asi
@@ -499,10 +559,6 @@ class ElevenLabsController extends Controller
         $resumen = [
             'asistentes' => isset($datos['agentes']) ? $this->agentes->actualizar($datos['agentes']) : 0,
             'campos' => isset($datos['campos']) ? $this->mapeo->guardarCampos($datos['campos']) : 0,
-            'reglas' => $this->mapeo->guardarReglas(
-                $datos['reglas'] ?? [],
-                $datos['reglas_eliminar'] ?? []
-            ),
             'opciones' => isset($datos['opciones']) ? count($this->opciones->guardar($datos['opciones'])) : 0,
         ];
 
@@ -512,7 +568,6 @@ class ElevenLabsController extends Controller
             'tipos' => AgentesElevenLabs::tiposLlamada(),
             'agentes' => $this->agentesParaJson(),
             'campos' => $this->camposParaJson(),
-            'reglas' => $this->reglasParaJson(),
             'opciones' => $this->opciones->paraPantalla(),
         ]);
     }
@@ -560,17 +615,16 @@ class ElevenLabsController extends Controller
             return $this->errorJson($e);
         }
 
-        $resuelto = $this->resolvedor->resolver($detalle);
+        // Paso 1: Campos (lo que ya está procesado). Paso 2: tu función.
+        $campos = $this->traductor->camposParaLaLlamada($detalle);
+        $fila = $this->traductor->filaDesdeCampos($detalle, $campos);
 
         $filas = [];
         foreach (DBColumns::tmpLotesDet() as $columna) {
-            $fila = $resuelto[$columna] ?? ['valor' => '', 'estado' => 'defecto', 'nota' => 'sin configuración'];
-
             $filas[] = [
                 'campo' => $columna,
-                'valor' => (string) $fila['valor'],
-                'estado' => $fila['estado'],
-                'nota' => (string) $fila['nota'],
+                'campos' => (string) ($campos[$columna] ?? ''),
+                'fila' => (string) ($fila[$columna] ?? ''),
             ];
         }
 
@@ -581,8 +635,8 @@ class ElevenLabsController extends Controller
             'inicio_local' => $this->resolvedor->inicioLocal($detalle),
             'has_audio' => (bool) ($detalle['has_audio'] ?? false),
             'filas' => $filas,
-            // Mapa real del JSON: el selector de "ruta disparador" y el de "ruta"
-            // de la pestaña Campos se llenan con esto en vez de una lista fija.
+            // Mapa real del JSON: el buscador de rutas de la pestaña Campos se llena
+            // con esto en vez de una lista fija.
             'rutas' => $this->resolvedor->aplanar($detalle),
         ]);
     }
@@ -701,8 +755,11 @@ class ElevenLabsController extends Controller
                 continue;
             }
 
-            $fila = $this->traductor->fila($detalle);
-            $evaluacion = $this->traductor->evaluar($detalle, $fila);
+            // 1) Campos: se resuelve lo que ya está procesado (51 columnas).
+            $campos = $this->traductor->camposParaLaLlamada($detalle);
+
+            // 2) Políticas: filtran la llamada ANTES de mandarla a procesarLlamada().
+            $evaluacion = $this->traductor->evaluar($detalle, $campos);
 
             if (! $evaluacion['incluye']) {
                 $omitidas++;
@@ -710,6 +767,20 @@ class ElevenLabsController extends Controller
                 foreach ($evaluacion['motivos'] as $motivo) {
                     $motivos[$motivo] = ($motivos[$motivo] ?? 0) + 1;
                 }
+
+                continue;
+            }
+
+            // 3) Tu función: recibe el JSON + lo ya procesado y devuelve la fila final.
+            // Si revienta con una llamada rara (p. ej. un JSON sin `metadata.phone_call`),
+            // se informa CUÁL fue y se sigue con las demás: no se cae todo el lote.
+            try {
+                $fila = $this->traductor->filaDesdeCampos($detalle, $campos);
+            } catch (\Throwable $e) {
+                $errores[] = [
+                    'conversation_id' => $id,
+                    'mensaje' => 'procesarLlamada(): ' . $e->getMessage(),
+                ];
 
                 continue;
             }
@@ -779,8 +850,20 @@ class ElevenLabsController extends Controller
                 continue;
             }
 
-            $fila = $this->traductor->fila($detalle);
-            $evaluacion = $this->traductor->evaluar($detalle, $fila, isset($yaImportadas[$id]));
+            // Mismo orden que la importación: Campos → Políticas → tu función.
+            $campos = $this->traductor->camposParaLaLlamada($detalle);
+            $evaluacion = $this->traductor->evaluar($detalle, $campos, isset($yaImportadas[$id]));
+
+            try {
+                $fila = $this->traductor->filaDesdeCampos($detalle, $campos);
+            } catch (\Throwable $e) {
+                $errores[] = [
+                    'conversation_id' => $id,
+                    'mensaje' => 'procesarLlamada(): ' . $e->getMessage(),
+                ];
+
+                continue;
+            }
 
             $clave = [];
             foreach (TraductorElevenLabs::COLUMNAS_CLAVE as $columna) {
@@ -796,6 +879,9 @@ class ElevenLabsController extends Controller
                 'motivos' => $evaluacion['motivos'],
                 'avisos' => $evaluacion['avisos'],
                 'clave' => $clave,
+                // La fila completa que devolvió `procesarLlamada()`: es lo que se
+                // insertaría en el lote tal cual.
+                'fila' => $fila,
             ];
         }
 
@@ -828,28 +914,6 @@ class ElevenLabsController extends Controller
                 'valor_por_defecto' => $campo->valor_por_defecto,
                 'descripcion' => $campo->descripcion,
                 'activo' => (bool) $campo->activo,
-            ];
-        }
-
-        return $filas;
-    }
-
-    /** @return array<int, array<string, mixed>> */
-    private function reglasParaJson(): array
-    {
-        $filas = [];
-
-        foreach ($this->mapeo->reglas() as $regla) {
-            $filas[] = [
-                'id' => (int) $regla->id,
-                'ruta_origen' => $regla->ruta_origen,
-                'comparacion' => $regla->comparacion,
-                'valor_origen' => $regla->valor_origen,
-                'campo_destino' => $regla->campo_destino,
-                'valor_destino' => $regla->valor_destino,
-                'prioridad' => (int) $regla->prioridad,
-                'descripcion' => $regla->descripcion,
-                'activo' => (bool) $regla->activo,
             ];
         }
 

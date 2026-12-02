@@ -190,10 +190,12 @@ ElevenLabsController  ──►  ElevenLabsClient (curl/Http, cursor pagination,
    │                          └─► api.elevenlabs.io
    │
    ├─ TraductorElevenLabs   (detalle EL ──► fila tmp_lotes_det, contrato VAPI idéntico)
-   │     ├─ MapaAgentes     (agent_id ──► llamada_tipo_id)
-   │     ├─ MapaRazones     (termination_reason + call_result + error ──► razon_finalizacion)
-   │     ├─ AnalizadorTranscripcion (port PHP de procesar_transcripcion.js)
-   │     └─ FechaTexto      (texto natural ──► timestamp)
+   │     ├─ ResolvedorMapeo (pestaña Campos: rutas, constantes, calculados)
+   │     ├─ Políticas       (estados que entran, vencidas, conductor, ya importada)
+   │     └─ ProcesarLlamadaDani  ◄── **2026-12-02: aquí va TU lógica**
+   │            procesarLlamada($json, $llamadaConCampos): array
+   │            (sin reglas: ver `plan_2026-12-02_procesar_llamada_dani.md`)
+   │            └─ AnalizadorTranscripcion y FechaTexto, dentro de ResolvedorMapeo
    │
    ├─ audio/{id}            (stream passthrough MP3, sin disco)
    │
@@ -383,6 +385,12 @@ Objetivo: **ver** qué hay, sin traducir y sin importar.
   `detalle($id)`, `agentes()`, `sincronizarAgentes()`; manejo de 401/404/422/429 y la forma real
   de los errores (`{"detail":{"type","code","message"}}`).
 - `ElevenLabsController@main` → vista; `@conversaciones` → JSON del rango.
+- **Submenú (2026-12-02):** el menú «Eleven Labs» es un desplegable con **Llamadas**
+  (`GET /eleven-labs`, el módulo) y **Documentación** (`GET /eleven-labs/documentacion`), que pinta la
+  tabla de `TraductorElevenLabs::CAMPOS_ENTRADA` (los 3 campos que deciden), la de
+  `TraductorElevenLabs::CONDICIONES` (las 17 condiciones en orden, las mismas que recorre
+  `razonFinalizacion()`) y los `.md` de `z-eleven-labs/` convertidos a HTML
+  (`App\ElevenLabs\DocumentacionElevenLabs`, permiso `ver eleven labs`).
 - `resources/views/elevenlabs/main.blade.php`:
   - Rango **fecha + hora** desde/hasta.
   - **Selector de asistente** (de `elevenlabs_agentes`, con "todos") + botón
@@ -1203,6 +1211,101 @@ los datos, hay que aplicar la misma limpieza al pintarlo.
 Los datos ya guardados se normalizaron **una sola vez, a mano, en la base de trabajo**. Esa limpieza
 **no quedó como migración**: el repo no lleva ninguna migración que borre o reescriba datos de lotes
 procesados.
+
+### 11.2.0c Llamadas no contestadas (2026-12-01)
+
+> Ver también §11.2.1 (reglas de trabajo sobre la base de datos).
+
+**Cómo se identifican en la API.** El resultado del marcado viene en
+**`metadata.phone_call.call_result`** ([documentación](https://elevenlabs.io/docs/api-reference/conversations/get.md)),
+con estos valores: `answered` · `voicemail` · `busy` · **`no_answer`** · `failed`.
+
+Ni `status` ni `termination_reason` sirven para esto: las llamadas sin respuesta traen
+`termination_reason` **vacío** y `status` `initiated` o `failed`.
+
+**Ojo con el guion:** el valor es `no_answer` (guion bajo). Las reglas estaban escritas con
+`no-answer` (guion), así que **nunca coincidían** y esas llamadas caían en `UNKNOWN` (id 0). Corregido
+en la migración `2026_12_01_100000_no_contestadas_en_reglas`.
+
+**La bandera se resuelve en código, no con una regla** (lo pidió el usuario: «un simple if else si se
+cumple 1 else 0»). En `TraductorElevenLabs::fila()`, al final:
+
+```php
+$resultadoMarcado = mb_strtolower(trim((string) ($detalle['metadata']['phone_call']['call_result'] ?? '')));
+$estadoFinal = mb_strtolower(trim((string) ($detalle['status'] ?? '')));
+$cerradaPorLaPlataforma = in_array($estadoFinal, ['done', 'failed'], true);
+
+$fila['conductor_no_contesta'] = ($cerradaPorLaPlataforma && $resultadoMarcado === 'no_answer') ? '1' : '0';
+```
+
+| caso | bandera | por qué |
+|---|---|---|
+| `done`/`failed` + `no_answer` | **1** | la plataforma cerró la llamada y Twilio dice que no contestó |
+| `initiated` + `no_answer` | **0** | nunca se cerró: es fallo de la plataforma, no del conductor |
+| `initiated`/`failed` + `busy` | **0** | el usuario pidió expresamente no contar `busy` |
+| `answered` / `voicemail` | **0** | la llamada se atendió (o la atendió el buzón) |
+
+Probado con los 12 cruces `status × call_result` y con llamadas reales `initiated + no_answer`
+(bandera 0).
+
+**Las `initiated` que nunca cambian de estado son error de sistema.** El usuario lo razona así: una
+conversación siempre termina en `done` o `failed`; si se queda en `initiated`, la plataforma nunca la
+cerró. Por eso configuró `motivo_vencida = CALL.IN-PROGRESS.ERROR-VAPIFAULT-WORKER-NOT-AVAILABLE`
+(id 9, origen `SISTEMA`), el único motivo ya marcado como fallo del sistema. El pipeline convierte la
+razón 9 en **`error_origen = 3`** (error de sistema), así que esas llamadas aparecen en el bloque de
+**errores de sistema**, no en el KPI "llamadas no contestadas" (que cuenta razón 3 + 5).
+
+Medido en 45 llamadas sin terminar (3 días): 26 `initiated|failed`, 8 `initiated|no_answer`,
+9 `initiated|busy` y 2 `failed|failed` → de las 43 que entran al lote, **41 quedan como error de
+sistema (id 9)**, 2 como error de red (id 4) y **ninguna** como "no contestada". Es el efecto buscado
+de esa configuración.
+
+### 11.2.0d Tabla principal: columna «Call Result» y fechas en UTC-5 (2026-12-01)
+
+**Lo que pidió el usuario:** agregar la columna **Call Result** (`failed`, `voicemail`, `answered`,
+`no_answer`…), quitar las columnas **Dir.** y **Créditos**, y mostrar **Inicio** como
+`aaaa-mm-dd hh:mm` **en UTC-5**.
+
+**El problema del listado.** `GET /v1/convai/conversations` **no** trae `call_result` (ni
+`metadata.phone_call`): ese dato solo viene en el **detalle**. Para que la tabla lo muestre:
+
+| pieza | qué hace |
+|---|---|
+| `ElevenLabsClient::resultadosDeMarcado($ids)` | pide el detalle de varias llamadas **en paralelo** (`Http::pool`, tandas de 20) y devuelve `id => call_result` (o `null` si no se pudo consultar) |
+| `GET /eleven-labs/resultados` (`elevenlabs.resultados`) | endpoint nuevo, permiso `ver eleven labs`, máx. 100 ids |
+| tabla (`main.blade.php`) | las filas se pintan al instante con «…» en esa celda y `cargarResultadosMarcado()` la rellena después en tandas de 40 |
+
+Medido: 6 ids → respuesta en **3,8 s** con los 6 valores. Las consultas de detalle **no gastan
+créditos**.
+
+**Zona horaria: la columna mostraba UTC.** `Carbon::createFromTimestamp()` en **Carbon 3** arma la
+fecha en **UTC** por defecto (no en `app.timezone`), así que la tabla mostraba 12:46 cuando en Lima
+eran 07:46. Ahora el controlador hace explícito el desplazamiento:
+
+```php
+Carbon::createFromTimestamp($ts, 'UTC')->subHours(5)->format('Y-m-d H:i')
+```
+
+- `ResolvedorMapeo::inicioLocal()` usa `America/Lima` (misma hora: Perú no tiene horario de verano) y
+  también con formato `Y-m-d H:i`.
+- En el modal la fecha se armaba con `new Date(...).toLocaleString('es-PE')`, que usa la zona del
+  **navegador**; se cambió por `fechaUtc5(segundos)`, que resta 5 horas y formatea con `getUTC*`, así
+  no depende del equipo.
+
+| dónde | antes | ahora |
+|---|---|---|
+| columna Inicio | `2026-12-01 12:46:00` (UTC) | **`2026-12-01 07:46`** (UTC-5) |
+| modal, pestaña Resumen y Metadatos | `toLocaleString` (zona del navegador) | `fechaUtc5()` |
+
+**Verificación:** endpoint con 6 ids reales (6/6 con valor, 3,8 s), id inválido descartado sin romper,
+y la fecha de la tabla comparada contra `UTC - 5 h` en 3 llamadas. Arnés: **370 verificaciones**
+(antes 362, +8 de las columnas).
+
+> **Trampa de esta sesión (para no repetir):** un `Get-Content -Raw … | Set-Content -Encoding UTF8` de
+> PowerShell **corrompió la codificación** del blade: PowerShell 5.1 lee en ANSI (CP1252), así que
+> cada `—` quedó como `â€”` y se rompieron las pruebas del modal. Se reparó a nivel de bytes
+> (UTF-8 → CP1252 → bytes originales). Para editar estos archivos, usar las herramientas de edición,
+> no `Get-Content/Set-Content`.
 
 ### 11.2.1 REGLAS DE TRABAJO SOBRE LA BASE DE DATOS (las puso el usuario)
 

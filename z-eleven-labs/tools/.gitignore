@@ -1,3 +1,4 @@
-# Artefactos generados por render_main.php (se regeneran en cada corrida)
+# Artefactos generados por render_main.php / render_documentacion.php
 _render_main.html
 _mapeo.json
+_render_documentacion.html

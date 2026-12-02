@@ -166,13 +166,9 @@ $tiposUsados = DB::table('elevenlabs_agentes')
     ->pluck('tipo_llamada_id')
     ->all();
 
-$razonesUsadas = array_unique(array_merge(
-    DB::table('elevenlabs_mapeos_regla')
-        ->where('campo_destino', 'razon_finalizacion')
-        ->pluck('valor_destino')->all(),
-    // el motivo configurado para las llamadas vencidas
-    DB::table('elevenlabs_opciones')->where('clave', 'motivo_vencida')->pluck('valor')->all()
-));
+// Las reglas ya no existen (2026-12-02): el motivo de fin lo decide
+// `ProcesarLlamadaDani::procesarLlamada()`, así que aquí no hay razones que validar.
+$razonesUsadas = [];
 sort($razonesUsadas);
 
 if ($tiposUsados !== []) {

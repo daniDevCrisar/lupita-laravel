@@ -3,6 +3,7 @@
 namespace App\ElevenLabs;
 
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 
@@ -173,6 +174,61 @@ class ElevenLabsClient
         } catch (ConnectionException $e) {
             throw new ElevenLabsException('No se pudo conectar con Eleven Labs: ' . $e->getMessage(), 0);
         }
+    }
+
+    /**
+     * Resultado del marcado (`metadata.phone_call.call_result`) de varias llamadas.
+     *
+     * POR QUE EXISTE
+     * El listado de conversaciones **no** trae `call_result`: solo lo trae el
+     * detalle (medido el 2026-12-01). Para pintar la columna "Call Result" en la
+     * tabla hay que pedir el detalle de cada fila, y en serie serian decenas de
+     * segundos. Con `Http::pool` van en paralelo, de a 20 por tanda.
+     *
+     * Devuelve, por id: el valor (`answered`, `no_answer`, `busy`, `failed`,
+     * `voicemail`), cadena vacia si la llamada no lo trae, o **null** si no se pudo
+     * consultar (la columna muestra "no disponible" y el resto de la pantalla sigue).
+     *
+     * @param  array<int, string>  $ids
+     * @return array<string, string|null>
+     */
+    public function resultadosDeMarcado(array $ids): array
+    {
+        $this->verificarKey();
+
+        $limpios = [];
+        foreach ($ids as $id) {
+            try {
+                $limpios[] = $this->validarId((string) $id);
+            } catch (ElevenLabsException $e) {
+                // id invalido: se ignora, no se le pide nada a la API
+            }
+        }
+
+        $limpios = array_values(array_unique($limpios));
+        $salida = [];
+
+        foreach (array_chunk($limpios, 20) as $tanda) {
+            $respuestas = Http::pool(function (Pool $pool) use ($tanda) {
+                foreach ($tanda as $id) {
+                    $pool->as($id)
+                        ->withHeaders(['xi-api-key' => $this->key])
+                        ->acceptJson()
+                        ->timeout($this->timeout)
+                        ->get($this->base . '/v1/convai/conversations/' . $id);
+                }
+            });
+
+            foreach ($tanda as $id) {
+                $respuesta = $respuestas[$id] ?? null;
+
+                $salida[$id] = ($respuesta instanceof Response && $respuesta->successful())
+                    ? (string) ($respuesta->json('metadata.phone_call.call_result') ?? '')
+                    : null;
+            }
+        }
+
+        return $salida;
     }
 
     // ------------------------------------------------------------------ internos

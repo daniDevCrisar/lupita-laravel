@@ -248,10 +248,31 @@
                 @endif
 
                 {{-- Modulo Eleven Labs: solo lectura de la API de Conversational AI.
-                     Los documentos tecnicos viven en z-eleven-labs/ --}}
+                     Los documentos tecnicos viven en z-eleven-labs/ y se leen en
+                     la propia aplicacion (submenu Documentacion). --}}
                 @can('ver eleven labs')
-                <li class="nav-item">
-                    <a class="nav-link" href="{{route('elevenlabs.main')}}">Eleven Labs</a>
+                <li class="nav-item dropdown">
+                    <a class="nav-link dropdown-toggle" href="#"
+                       role="button"
+                       data-bs-toggle="dropdown"
+                       aria-expanded="false">
+                        Eleven Labs
+                    </a>
+
+                    <ul class="dropdown-menu dropdown-menu-end">
+                        <li>
+                            <a class="dropdown-item {{ request()->routeIs('elevenlabs.main') ? 'active' : '' }}"
+                               href="{{ route('elevenlabs.main') }}">
+                                <i class="bi bi-telephone"></i> Llamadas
+                            </a>
+                        </li>
+                        <li>
+                            <a class="dropdown-item {{ request()->routeIs('elevenlabs.documentacion') ? 'active' : '' }}"
+                               href="{{ route('elevenlabs.documentacion') }}">
+                                <i class="bi bi-book"></i> Documentación
+                            </a>
+                        </li>
+                    </ul>
                 </li>
                 @endcan
 

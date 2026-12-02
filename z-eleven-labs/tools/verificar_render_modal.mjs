@@ -169,11 +169,11 @@ const fabrica = new Function(
     ; return { montarDetalle, renderResumen, renderConversacion, renderEntrada,
                renderAnalisis, renderMetadatos, valor, mmss, durHumana, badgeTipo,
                renderEquivalencias, renderListaAsistentes, actualizarEtiquetaAsistentes,
-               cargarMapeo, renderCampos, renderReglas, renderProbarSelector,
-               leerCamposDeTabla, agregarRegla, opcionesValorRegla,
+               cargarMapeo, renderCampos, renderProbarSelector,
+               leerCamposDeTabla,
                renderPolitica, leerOpcionesDeTabla,
                opcionesRuta, refrescarSelectoresRutas, pintarPrevisualizacion,
-               colorColumna, COLOR_COLUMNA, abrirSelectorRutas, traerRutas, renderListaRutas,
+               abrirSelectorRutas, traerRutas, renderListaRutas,
                renderRutasConversacion, pintarFilas };`
 );
 
@@ -425,26 +425,25 @@ try {
 
     afirmar(elementos['campos_cuerpo'] && elementos['campos_cuerpo'].innerHTML.length > 1000,
         'la pestana Campos quedo vacia');
-    afirmar(elementos['reglas_cuerpo'] && elementos['reglas_cuerpo'].innerHTML.length > 500,
-        'la pestana Reglas quedo vacia');
-
     const htmlCampos = elementos['campos_cuerpo'].innerHTML;
-    const htmlReglas = elementos['reglas_cuerpo'].innerHTML;
 
     const filasCampos = (htmlCampos.match(/data-campo="/g) || []).length;
-    const filasReglas = (htmlReglas.match(/data-idx="/g) || []).length;
 
     afirmar(filasCampos === mapeoJson.campos.length,
         'la pestana Campos no pinta las ' + mapeoJson.campos.length + ' columnas (pinta ' + filasCampos + ')');
-    afirmar(filasReglas === mapeoJson.reglas.length,
-        'la pestana Reglas no pinta las ' + mapeoJson.reglas.length + ' reglas (pinta ' + filasReglas + ')');
+
+    // Las reglas ya no existen: ni pestaña, ni datos, ni catalogos de reglas.
+    afirmar(!Object.prototype.hasOwnProperty.call(mapeoJson, 'reglas'),
+        'el mapeo sigue trayendo reglas');
+    afirmar(!('comparaciones' in mapeoJson), 'el mapeo sigue trayendo comparaciones de reglas');
+    afirmar(!/btn_tab_reglas|reglas_cuerpo/.test(html), 'la vista sigue teniendo la pestaña Reglas');
 
     // Las calculadas y las de regla van bloqueadas, con candado y sin inputs editables
     const porTipo = {};
     mapeoJson.campos.forEach((c) => { porTipo[c.tipo_origen] = (porTipo[c.tipo_origen] || 0) + 1; });
-    afirmar(porTipo.calculado > 0 && porTipo.regla > 0, 'faltan columnas calculadas o de regla en el mapeo');
-    afirmar((htmlCampos.match(/bi-lock/g) || []).length === porTipo.calculado + porTipo.regla,
-        'las columnas calculadas/de regla no salen bloqueadas con candado');
+    afirmar(porTipo.calculado > 0, 'no hay columnas calculadas en el mapeo');
+    afirmar((htmlCampos.match(/bi-lock/g) || []).length === (porTipo.calculado || 0) + (porTipo.regla || 0),
+        'las columnas calculadas / de tu funcion no salen bloqueadas con candado');
 
     // Cada columna con ruta o constante tiene su input
     const editables = porTipo.campo + porTipo.constante;
@@ -453,65 +452,12 @@ try {
     afirmar((htmlCampos.match(/in-transf/g) || []).length === porTipo.campo,
         'no hay un select de transformacion por columna de tipo campo');
 
-    // En razon_finalizacion el valor destino tiene que ser un select de razones
-    afirmar(/in-valor-destino/.test(htmlReglas), 'las reglas no tienen campo de valor destino');
-
-    // El valor destino se limita al dominio real de cada columna
-    const seleccionables = mapeoJson.reglas.filter((r) => {
-        const cfg = (mapeoJson.opciones_valor || {})[r.campo_destino];
-        return cfg && (cfg.tipo === 'razones' || cfg.tipo === 'lista');
-    }).length;
-    const selectsValor = (htmlReglas.match(/in-valor-destino/g) || []).length;
-    afirmar(selectsValor === mapeoJson.reglas.length,
-        'cada regla deberia tener un campo de valor destino (' + selectsValor + ' de ' + mapeoJson.reglas.length + ')');
-    afirmar(seleccionables > 0, 'ninguna columna de regla tiene dominio cerrado de valores');
-
-    // Las banderas son tinyint(1) en `llamadas`: el dominio es 1 / 0 / vacio
-    const banderas = mapeoJson.reglas.filter((r) => {
-        const cfg = (mapeoJson.opciones_valor || {})[r.campo_destino];
-        return cfg && cfg.tipo === 'lista' && cfg.opciones.join('|') === '1|0|';
-    });
-    afirmar(banderas.length > 0, 'no hay reglas de bandera con dominio 1 / 0 / vacio');
-
-    // Invariante: ninguna regla puede guardar un valor fuera del dominio de su
-    // columna. Con el dominio viejo (true/false) una bandera escribia "true" en
-    // una columna tinyint(1) y el INSERT reventaba por el modo estricto.
-    const fueraDeDominio = mapeoJson.reglas.filter((r) => {
-        const cfg = (mapeoJson.opciones_valor || {})[r.campo_destino];
-        if (!cfg || cfg.tipo !== 'lista') return false;
-
-        return cfg.opciones.indexOf(r.valor_destino) === -1;
-    });
-    afirmar(fueraDeDominio.length === 0,
-        'hay reglas fuera del dominio de su columna: '
-        + fueraDeDominio.map((r) => r.campo_destino + '="' + r.valor_destino + '"').join(', '));
-
-    // El dominio de las banderas no puede volver a ofrecer true/false
-    const dominioTrueFalse = Object.entries(mapeoJson.opciones_valor || {})
-        .filter(([, cfg]) => cfg.tipo === 'lista' && cfg.opciones.indexOf('true') !== -1)
-        .map(([columna]) => columna);
-    afirmar(dominioTrueFalse.length === 0,
-        'columnas tinyint con dominio true/false: ' + dominioTrueFalse.join(', '));
-
-    // Los valores de razon usados por las reglas tienen que existir de verdad
-    const nombres = mapeoJson.razones.map((r) => r.name);
-    mapeoJson.reglas
-        .filter((r) => r.campo_destino === 'razon_finalizacion')
-        .forEach((r) => afirmar(nombres.indexOf(r.valor_destino) !== -1,
-            'la regla apunta a una razon inexistente: ' + r.valor_destino));
-
-    // El selector de la pestana Probar avisa cuando no hay rango cargado
-    afirmar(/Primero busca un rango/.test(elementos['probar_conversacion'].innerHTML),
-        'el selector de Probar no avisa que falta cargar un rango');
-
     afirmar(!/undefined|NaN|\[object Object\]/.test(htmlCampos), 'Campos tiene undefined/NaN');
-    afirmar(!/undefined|NaN|\[object Object\]/.test(htmlReglas), 'Reglas tiene undefined/NaN');
-
     console.log('  columnas=' + filasCampos
         + ' (campo ' + porTipo.campo + ', constante ' + porTipo.constante
-        + ', regla ' + porTipo.regla + ', calculado ' + porTipo.calculado + ')'
-        + ' reglas=' + filasReglas
-        + ' razones=' + mapeoJson.razones.length);
+        + ', calculado ' + porTipo.calculado
+        + ', tu funcion ' + (porTipo.regla || 0) + ')'
+        + ' · sin reglas en el mapeo');
 
     // ---- pestana Politica (Etapa 6): que estados entran al lote ----------
     const opcionesCatalogo = mapeoJson.opciones || [];
@@ -528,6 +474,7 @@ try {
     // La regla de llamadas vencidas
     const minutos = opcionesCatalogo.find((o) => o.clave === 'minutos_para_vencer');
     const vencen = opcionesCatalogo.find((o) => o.clave === 'estados_que_vencen');
+    // `motivo_vencida` ya no existe: el motivo lo decide ProcesarLlamadaDani.
     const motivo = opcionesCatalogo.find((o) => o.clave === 'motivo_vencida');
 
     afirmar(Boolean(minutos), 'falta la opcion minutos_para_vencer');
@@ -544,12 +491,7 @@ try {
     afirmar(vencen && Object.keys(vencen.opciones || {}).length === 3,
         'los estados que vencen deberian ofrecer initiated, in-progress y processing');
 
-    afirmar(Boolean(motivo), 'falta la opcion motivo_vencida');
-    afirmar(motivo && motivo.tipo === 'seleccion', 'el motivo deberia dibujarse como desplegable');
-    afirmar(motivo && Object.keys(motivo.opciones || {}).length > 1,
-        'el desplegable del motivo deberia traer las razones reales');
-    afirmar(motivo && motivo.opciones[motivo.valor_texto] !== undefined,
-        'el motivo guardado no esta entre las razones ofrecidas: ' + (motivo && motivo.valor_texto));
+    afirmar(!motivo, 'la opcion motivo_vencida deberia estar eliminada');
 
     api.renderPolitica();
     const htmlPolitica = elementos['politica_cuerpo'].innerHTML;
@@ -581,14 +523,12 @@ try {
     afirmar(new RegExp('in-politica-numero"[^>]*value="' + minutos.valor_texto + '"|value="' + minutos.valor_texto + '"[^>]*min=').test(htmlPolitica)
         || htmlPolitica.indexOf('value="' + minutos.valor_texto + '"') !== -1,
         'el campo de minutos no muestra el valor guardado (' + minutos.valor_texto + ')');
-    afirmar(new RegExp('value="' + motivo.valor_texto + '"[^>]*selected').test(htmlPolitica),
-        'el desplegable del motivo no muestra el valor guardado (' + motivo.valor_texto + ')');
+    afirmar(!/in-politica-seleccion/.test(htmlPolitica),
+        'la pestaña Política sigue pintando el desplegable del motivo de fin');
     // Las casillas se identifican por id para no confundir los dos grupos que
     // comparten estados: «estados que entran» y «estados que vencen».
     afirmar(/in-politica-numero/.test(htmlPolitica),
         'la pestana Politica no pinta el campo de minutos');
-    afirmar(/in-politica-seleccion[\s\S]*<option/.test(htmlPolitica),
-        'la pestana Politica no pinta el desplegable del motivo de fin');
     afirmar(htmlPolitica.indexOf('Estados que entran al lote') !== -1,
         'la pestana Politica no muestra la etiqueta de la opcion');
     afirmar(!/undefined|NaN|\[object Object\]/.test(htmlPolitica), 'Politica tiene undefined/NaN');
@@ -609,7 +549,7 @@ try {
             return [{ dataset: { clave: 'minutos_para_vencer' }, value: '45' }];
         }
         if (selector === '#politica_cuerpo .in-politica-seleccion') {
-            return [{ dataset: { clave: 'motivo_vencida' }, value: 'EXCEEDED-MAX-DURATION' }];
+
         }
 
         return [];
@@ -624,8 +564,8 @@ try {
         'leerOpcionesDeTabla no lee las casillas de vencimiento (' + JSON.stringify(leidas) + ')');
     afirmar(leidas.minutos_para_vencer === '45',
         'leerOpcionesDeTabla no lee el numero de minutos (' + JSON.stringify(leidas) + ')');
-    afirmar(leidas.motivo_vencida === 'EXCEEDED-MAX-DURATION',
-        'leerOpcionesDeTabla no lee el desplegable del motivo (' + JSON.stringify(leidas) + ')');
+    afirmar(leidas.motivo_vencida === undefined,
+        'leerOpcionesDeTabla sigue leyendo un motivo_vencida que ya no existe');
 
     console.log('  politica: ' + opcionesCatalogo.length + ' opcion(es), estados marcados='
         + (estados ? estados.valores.join(',') : '—')
@@ -634,16 +574,6 @@ try {
 
 } catch (e) {
     falla('cargarMapeo revienta -> ' + e.message + '\n' + e.stack);
-}
-
-// agregar regla desde la UI
-try {
-    const antes = (elementos['reglas_cuerpo'].innerHTML.match(/data-idx="/g) || []).length;
-    api.agregarRegla();
-    const despues = (elementos['reglas_cuerpo'].innerHTML.match(/data-idx="/g) || []).length;
-    afirmar(despues === antes + 1, 'agregarRegla no añadio una fila (' + antes + ' -> ' + despues + ')');
-} catch (e) {
-    falla('agregarRegla revienta -> ' + e.message);
 }
 
 // --- 5d. ruta disparador dinamica y previsualizacion del lote -------------
@@ -664,7 +594,7 @@ try {
     afirmar(rara.indexOf('conversation_initiation_client_data.dynamic_variables.carrier_name') !== -1,
         'una ruta guardada fuera de la lista comun desaparecio del selector');
 
-    console.log('  comunes=' + mapeoJson.rutas_disparador.length);
+    console.log('  comunes=' + (api.opcionesRuta('x').match(/<option/g) || []).length + ' rutas en el selector');
 } catch (e) {
     falla('opcionesRuta revienta -> ' + e.message);
 }
@@ -728,24 +658,6 @@ try {
     console.log('  resumen=' + htmlResumen.length + ' tabla=' + htmlCuerpo.length + ' errores=' + htmlErrores.length);
 } catch (e) {
     falla('pintarPrevisualizacion revienta -> ' + e.message + '\n' + e.stack);
-}
-
-console.log('\n== color por columna en Reglas ==');
-
-try {
-    const columnas = mapeoJson.columnas_regla;
-    const colores = columnas.map((c) => api.colorColumna(c));
-
-    afirmar(colores.every((c) => /^#[0-9a-f]{6}$/i.test(c)),
-        'alguna columna no devolvio un color valido: ' + JSON.stringify(colores));
-    afirmar(new Set(colores).size === colores.length,
-        'hay dos columnas con el mismo color: ' + JSON.stringify(colores));
-    afirmar(api.colorColumna('columna_inventada') !== '',
-        'una columna desconocida deberia tener color de reserva');
-
-    console.log('  ' + columnas.map((c, i) => c + '=' + colores[i]).join(' '));
-} catch (e) {
-    falla('colorColumna revienta -> ' + e.message);
 }
 
 console.log('\n== filtro de asistentes enviado al servidor ==');
@@ -859,21 +771,275 @@ try {
     // el click real se prueba con el handler del DOM; aqui basta confirmar el dataset
     afirmar(boton.dataset.ruta !== '', 'la ruta elegida deberia llevar el path completo');
 
-    // Las reglas tambien tienen su lupa
-    const htmlReglasLupa = elementos['reglas_cuerpo'].innerHTML;
-    afirmar(/btn-buscar-ruta-regla/.test(htmlReglasLupa),
-        'la pestana Reglas no tiene boton de busqueda de ruta');
-    afirmar((htmlReglasLupa.match(/btn-buscar-ruta-regla/g) || []).length ===
-        (htmlReglasLupa.match(/in-ruta/g) || []).length,
-        'no hay una lupa por cada regla');
+    // La lupa vive en la pestaña Campos (las reglas ya no existen)
+    const htmlCamposLupa = elementos['campos_cuerpo'].innerHTML;
+    afirmar(/btn-buscar-ruta/.test(htmlCamposLupa), 'la pestana Campos no tiene boton de busqueda de ruta');
+    afirmar((htmlCamposLupa.match(/btn-buscar-ruta/g) || []).length ===
+        (htmlCamposLupa.match(/in-origen/g) || []).length
+        - (mapeoJson.campos.filter((c) => c.tipo_origen === 'constante').length),
+        'no hay una lupa por cada columna de tipo campo');
 
     console.log('  rutas cargadas=' + Object.keys(elementos['rutas_lista'].innerHTML).length
         + ' contador="' + elementos['rutas_contador'].textContent + '"'
-        + ' lupas en reglas=' + (htmlReglasLupa.match(/btn-buscar-ruta-regla/g) || []).length);
+        + ' lupas en campos=' + (htmlCamposLupa.match(/btn-buscar-ruta/g) || []).length);
 } catch (e) {
     falla('buscador de rutas revienta -> ' + e.message + '\n' + e.stack);
 }
 
+// --- 5b. columnas de la tabla principal (2026-12-01) ----------------------
+try {
+    // Se pide: columna "Call Result", y fuera "Dir." y "Créditos"
+    afirmar(html.includes('<th>Call Result</th>'), 'falta la columna "Call Result" en la tabla');
+    afirmar(!html.includes('<th>Dir.</th>'), 'la columna "Dir." deberia estar fuera');
+    afirmar(!html.includes('Créditos</th>'), 'la columna "Créditos" deberia estar fuera');
+
+    // La columna se rellena con un endpoint aparte (el listado de la API no trae
+    // call_result), y las celdas llevan data-resultado para localizarlas.
+    // Ojo: el `@json` de Blade escapa las barras (`\/`), asi que se normalizan.
+    const htmlSinEscapes = html.replace(/\\\//g, '/');
+    afirmar(htmlSinEscapes.includes('eleven-labs/resultados'),
+        'el JS no tiene la URL de /resultados');
+    afirmar(html.includes('data-resultado="'), 'las filas no traen la celda data-resultado');
+    afirmar(html.includes('cargarResultadosMarcado'), 'no se rellena la columna en segundo plano');
+
+    // La fecha se muestra en UTC-5 y con formato aaaa-mm-dd hh:mm
+    afirmar(html.includes('fechaUtc5'), 'falta el formateador de fecha UTC-5');
+    afirmar(!/new Date\(meta\.start_time_unix_secs \* 1000\)\.toLocaleString/.test(html),
+        'la fecha sigue dependiendo de la zona del navegador');
+
+    console.log('\n== columnas de la tabla ==');
+    console.log('  Call Result: presente · Dir.: fuera · Créditos: fuera · fecha UTC-5');
+} catch (e) {
+    falla('columnas de la tabla revientan -> ' + e.message);
+}
+
+// --- 5c. las columnas que ahora decide ProcesarLlamadaDani (2026-12-02) ----
+try {
+    // El módulo ya no decide motivos ni banderas: esas columnas quedan marcadas en
+    // Campos como «lo decide ProcesarLlamadaDani», sin celdas editables.
+    const porTuFuncion = [
+        'razon_finalizacion',
+        'error_origen',
+        'error_tecnico_llamada',
+        'conductor_no_contesta',
+        'conductor_mala_senal',
+        'conductor_cuelga',
+        'entro_llamada',
+        'type',
+    ];
+
+    const porNombre = {};
+    (mapeoJson.campos || []).forEach((c) => { porNombre[c.campo_destino] = c; });
+
+    porTuFuncion.forEach((columna) => {
+        const campo = porNombre[columna];
+        afirmar(!!campo, 'el modal no tiene la columna ' + columna);
+        if (!campo) return;
+        afirmar(campo.tipo_origen !== 'campo',
+            columna + ' no debería leerse de una ruta del JSON (es ' + campo.tipo_origen + ')');
+    });
+
+    afirmar(/ProcesarLlamadaDani/.test(html), 'la vista no menciona a ProcesarLlamadaDani');
+    afirmar(/Lo decide <strong>ProcesarLlamadaDani<\/strong>/.test(html),
+        'las columnas de tu función no dicen que las decide ProcesarLlamadaDani');
+
+    // `buzon_de_voz` sí sigue leyendo su ruta: la decide Campos, no la función.
+    const buzon = porNombre['buzon_de_voz'];
+    afirmar(!!buzon && buzon.tipo_origen === 'campo',
+        'buzon_de_voz debería seguir leyendo voicemail_detection.used desde Campos');
+
+    const calculadas = (mapeoJson.campos || []).filter((c) => c.tipo_origen === 'calculado').length;
+    const tuyas = (mapeoJson.campos || []).filter((c) => c.tipo_origen === 'regla').length;
+
+    console.log('\n== columnas por tu función ==');
+    console.log('  ' + porTuFuncion.length + ' columnas marcadas para ProcesarLlamadaDani'
+        + ' · calculadas=' + calculadas + ' · tu función=' + tuyas
+        + ' · buzon_de_voz sigue en Campos');
+} catch (e) {
+    falla('columnas por tu función revientan -> ' + e.message);
+}
+
+// --- 5d. el analizador de la transcripción lo calcula la app ---------------
+try {
+    // `analisis_transcripcion` (y `conductor_contesta_pero_no_habla`) las pone la app:
+    // se ven en `$llamadaConCampos`, así que tienen que ser `calculado` en el mapeo.
+    const porNombre = {};
+    (mapeoJson.campos || []).forEach((c) => { porNombre[c.campo_destino] = c; });
+
+    ['analisis_transcripcion', 'conductor_contesta_pero_no_habla', 'vapi_id', 'mensajes_conten'].forEach((columna) => {
+        const campo = porNombre[columna];
+        afirmar(!!campo && campo.tipo_origen === 'calculado',
+            columna + ' debería ser calculado por la app (es ' + (campo && campo.tipo_origen) + ')');
+    });
+
+    // El análisis de la transcripción tiene que correr ANTES de procesarLlamada().
+    const phpResolvedor = readFileSync(
+        join(join(aqui, '..', '..'), 'app', 'ElevenLabs', 'ResolvedorMapeo.php'), 'utf8');
+
+    afirmar(/analizador->procesar\(/.test(phpResolvedor),
+        'ResolvedorMapeo no ejecuta el análisis de la transcripción');
+    afirmar(/razonParaElAnalizador\(/.test(phpResolvedor),
+        'el analizador no recibe quién cerró la llamada (NO HABLA / CUELGA)');
+    ['end_call tool', 'voicemail_detection', 'remote party'].forEach((motivo) => {
+        afirmar(phpResolvedor.includes(motivo),
+            'no se reconoce el motivo de fin «' + motivo + '» para el analizador');
+    });
+
+    // La clase de Dani tiene que cubrir todos los casos (es la que decide la fila).
+    const claseDani = readFileSync(
+        join(join(aqui, '..', '..'), 'app', 'ElevenLabs', 'ProcesarLlamadaDani.php'), 'utf8');
+
+    // Los motivos se comparan tal cual vienen del JSON (con "_" y mayúsculas
+    // mezcladas), así que se aplana el texto para buscarlos.
+    const plano = (texto) => texto.toLowerCase().replace(/[_-]/g, ' ');
+    const clasePlana = plano(claseDani);
+
+    ['END CALL TOOL', 'VOICEMAIL DETECTION', 'ENDED BY REMOTE PARTY', 'NO USER MESSAGE',
+     'MISSING REQUIRED DYNAMIC VARIABLES', 'WORKER NOT AVAILABLE', 'MAX DURATION',
+     'no_answer', 'busy', 'failed', 'voicemail', 'BUZON',
+     'CUSTOMER-DID-NOT-ANSWER', 'CUSTOMER-BUSY', 'CUSTOMER-ENDED-CALL',
+     'ASSISTANT-ENDED-CALL', 'TWILIO-FAILED-TO-CONNECT-CALL', 'EXCEEDED-MAX-DURATION',
+     'UNKNOWN', 'motivo_terminacion', 'transcripcion_ia'].forEach((caso) => {
+        afirmar(clasePlana.includes(plano(caso)),
+            'ProcesarLlamadaDani no cubre el caso «' + caso + '»');
+    });
+
+    afirmar(/\$json\['metadata'\]\['error'\]\['error_type'\] \?\?/.test(claseDani),
+        'ProcesarLlamadaDani lee error_type sin proteger el caso de que no exista');
+
+    // `call_result = failed` solo vale cuando la llamada nunca cambió de estado.
+    afirmar(/razon_finalizacion'\] === '' && \$result_call === 'failed'[\s\S]{0,200}'initiated'/.test(claseDani),
+        'la rama de call_result = failed no exige que la llamada se haya quedado en initiated');
+
+    console.log('\n== analizador ==');
+    console.log('  el análisis corre en la app, antes de procesarLlamada() (BUZON / NO HABLA / CUELGA)');
+} catch (e) {
+    falla('analizador revienta -> ' + e.message);
+}
+
+// --- 5e. el modal "Probar" muestra Campos y el resultado de tu función -----
+try {
+    const raizProyecto = join(aqui, '..', '..');
+    const controlador = readFileSync(
+        join(raizProyecto, 'app', 'Http', 'Controllers', 'ElevenLabsController.php'), 'utf8');
+
+    afirmar(/camposParaLaLlamada\(/.test(controlador),
+        'probarMapeo no prepara los campos antes de llamar a tu función');
+    afirmar(/filaDesdeCampos\(/.test(controlador),
+        'probarMapeo no usa filaDesdeCampos() (la salida de procesarLlamada)');
+    afirmar(/'campos' => \(string\)/.test(controlador) && /'fila' => \(string\)/.test(controlador),
+        'probarMapeo no devuelve las dos columnas (campos y fila)');
+
+    afirmar(html.includes('Tu función (lo que se guarda)'),
+        'la pestaña Probar no tiene la columna con lo que devuelve tu función');
+    afirmar(html.includes('Campos (ya procesado)'),
+        'la pestaña Probar no tiene la columna con lo ya procesado');
+
+    // La importación tiene que filtrar por políticas ANTES de procesar la llamada.
+    const cuerpoImportar = controlador.slice(controlador.indexOf('public function importar'));
+    afirmar(cuerpoImportar.indexOf('camposParaLaLlamada(') < cuerpoImportar.indexOf('filaDesdeCampos('),
+        'importar debería resolver Campos (y las políticas) antes de llamar a tu función');
+
+    console.log('\n== modal Probar ==');
+    console.log('  Probar muestra Campos + tu función · importar filtra antes de procesar');
+} catch (e) {
+    falla('modal Probar revienta -> ' + e.message);
+}
+
+// --- 5f. submenu y pagina de documentacion (2026-12-02) --------------------
+try {
+    afirmar(html.includes('eleven-labs/documentacion'),
+        'el menu no tiene la entrada Documentación');
+    afirmar(/>\s*Llamadas\s*</.test(html), 'el submenu no tiene la entrada Llamadas');
+
+    const docHtml = readFileSync(join(aqui, '_render_documentacion.html'), 'utf8');
+    const raizProyecto = join(aqui, '..', '..');
+
+    // El contrato de la clase, tal como está escrita hoy.
+    const clase = readFileSync(
+        join(raizProyecto, 'app', 'ElevenLabs', 'ProcesarLlamadaDani.php'), 'utf8');
+
+    afirmar(/function procesarLlamada\(array \$json, array \$llamadaConCampos\)/.test(clase),
+        'ProcesarLlamadaDani no tiene la firma procesarLlamada($json, $llamadaConCampos)');
+    afirmar(/return \$fila;|return \$llamadaConCampos;/.test(clase),
+        'procesarLlamada no devuelve la fila');
+
+    afirmar(docHtml.includes('ProcesarLlamadaDani'), 'la documentación no menciona a ProcesarLlamadaDani');
+    afirmar(docHtml.includes('procesarLlamada(array $json, array $llamadaConCampos)'),
+        'la documentación no muestra el contrato de la función');
+
+    // La tabla de las 51 columnas sale del mapeo (Campos), no de la vista.
+    const filasDoc = (docHtml.match(/<td class="doc-codigo">[a-z_]+<\/td>/g) || []).length;
+    afirmar(filasDoc === (mapeoJson.campos || []).length,
+        'la documentación no lista las ' + (mapeoJson.campos || []).length
+        + ' columnas (lista ' + filasDoc + ')');
+
+    ['razon_finalizacion', 'error_origen', 'vapi_id', 'mensajes_conten'].forEach((columna) => {
+        afirmar(docHtml.includes('>' + columna + '</td>'),
+            'la documentación no lista la columna ' + columna);
+    });
+
+    // La tabla histórica de las 17 condiciones, con la RUTA DEL JSON de cada dato.
+    const referencia = readFileSync(
+        join(raizProyecto, 'z-eleven-labs', 'referencia_razon_finalizacion.php'), 'utf8');
+
+    const rutas = (referencia.match(/'ruta' =>/g) || []).length;
+    afirmar(rutas >= 17, 'la referencia no trae las 17 rutas (' + rutas + ')');
+
+    // Blade escapa las comillas simples: se comparan como aparecen en el HTML.
+    const escapada = (ruta) => ruta.replace(/'/g, '&#039;');
+
+    const idFilas = (docHtml.match(/<td class="text-center doc-codigo">\d+<\/td>/g) || []).length;
+    afirmar(idFilas >= 17, 'la documentación no pinta las 17 condiciones (' + idFilas + ')');
+
+    ['$json[\'metadata\'][\'error\'][\'error_type\']',
+     '$json[\'metadata\'][\'phone_call\'][\'call_result\']',
+     '$json[\'metadata\'][\'termination_reason\']'].forEach((ruta) => {
+        afirmar(docHtml.includes(escapada(ruta)),
+            'la tabla no muestra la ruta ' + ruta);
+    });
+
+    afirmar(/referencia_razon_finalizacion\.php/.test(docHtml),
+        'la documentación no dice dónde está el código de referencia');
+
+    // Cada condición lleva su EQUIVALENCIA (el valor que espera) y el diagnóstico.
+    const equivalencias = (referencia.match(/'valores' =>/g) || []).length;
+    afirmar(equivalencias >= 23,
+        'la referencia no trae equivalencia por condición y por campo (' + equivalencias + ')');
+    afirmar((docHtml.match(/Qué se sospecha/g) || []).length === 1,
+        'la tabla de condiciones no tiene la columna «Qué se sospecha»');
+    afirmar((docHtml.match(/De dónde sale cada dato/g) || []).length === 1,
+        'la documentación no tiene la tabla de equivalencias de cada dato');
+
+    // Las equivalencias van ENTRECOMILLADAS: el string exacto que devuelve el JSON.
+    ['"call_initialization_error"', '"llm_error"', '"client_disconnected"',
+     '"no_answer"', '"busy"', '"failed"', '"voicemail"',
+     '"All LLMs have failed"', '"end_call tool was called."',
+     '"voicemail_detection tool was called."', '"Call ended by remote party"'].forEach((citado) => {
+        afirmar(docHtml.includes(citado), 'la documentación no cita el valor exacto ' + citado);
+    });
+
+    afirmar(/entre comillas = el string EXACTO/i.test(docHtml),
+        'la documentación no explica que las comillas son el string exacto');
+
+    ['call_initialization_error', 'llm_error', 'client_disconnected', 'agent_configuration_error',
+     'busy', 'voicemail', 'failed', 'answered',
+     'end_call tool was called', 'voicemail_detection', 'remote party', 'All LLMs have failed'].forEach((valor) => {
+        afirmar(docHtml.includes(valor), 'la tabla de equivalencias no lista «' + valor + '»');
+    });
+    afirmar(/razonFinalizacion/.test(docHtml),
+        'la documentación no menciona razonFinalizacion()');
+
+    afirmar(/doc=/.test(docHtml), 'no hay enlaces a los documentos');
+    afirmar(docHtml.includes('<table>'), 'el markdown no renderiza tablas');
+    afirmar(docHtml.includes('doc-markdown'), 'no hay contenedor de markdown');
+
+    console.log('\n== submenu y documentacion ==');
+    console.log('  Llamadas + Documentación · ' + filasDoc + ' columnas en la tabla'
+        + ' · contrato de ProcesarLlamadaDani · markdown con tablas');
+} catch (e) {
+    falla('submenu y documentacion revientan -> ' + e.message + '\n' + e.stack);
+}
 // --- 6. resultado --------------------------------------------------------
 console.log('\n' + '='.repeat(60));
 if (fallos) {

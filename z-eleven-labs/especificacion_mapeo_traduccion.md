@@ -293,19 +293,30 @@ antes que lo genérico.
 es *encender una bandera*; el modelo de reglas lo expresa directamente y no hay que inventar filas
 nuevas en `razones_finalizacion`.
 
+> **Actualizado el 2026-12-02 (2):** las **reglas ya no existen**. El módulo sólo aplica
+> **Asistentes**, **Campos** y **Políticas**; el resto de la fila (motivo de fin, banderas, `type`,
+> `entro_llamada`, `conductor_cuelga`) lo devuelve `ProcesarLlamadaDani::procesarLlamada($json,
+> $llamadaConCampos)`. Se borraron las 20 reglas de `elevenlabs_mapeos_regla` (con respaldo en
+> `z-eleven-labs/sql/reglas_eliminadas_<fecha>.sql`) y la opción `motivo_vencida`. Ver
+> `plan_2026-12-02_procesar_llamada_dani.md`.
+
 ### 3.3 Columnas que se mueven a la Pieza B
 
-| Columna | Antes (v1 de esta especificación) | Ahora |
+| Columna | Antes (v1 de esta especificación) | Ahora (2026-12-02) |
 |---|---|---|
-| `type` | ruta `conversation_product` | **regla** (direction `outbound`/`inbound` → `OUTBOUNDPHONECALL`/`INBOUNDPHONECALL`) |
-| `razon_finalizacion` | mapa de valores | **regla** |
+| `type` | ruta `conversation_product` | **tu función** |
+| `razon_finalizacion` | mapa de valores | **tu función** |
 | `exitosa_segun_ia` | ruta + transformación | **sigue siendo campo** (§2.1), con la transformación `veredicto_ia`: el veredicto es de ElevenLabs, solo se adapta el formato |
-| `entro_llamada` | derivado en código | **regla** (`1` / `0` / vacío) |
+| `entro_llamada` | derivado en código | **tu función** (`1` / `0` / vacío) |
 | `buzon_de_voz` | calculado (analizador) | **campo** (`features_usage.voicemail_detection.used`) con `booleano_0_1` → `1`/`0` |
-| `error_tecnico_llamada` | constante | **regla** |
-| `conductor_cuelga` | derivado en código | **regla** |
-| `conductor_no_contesta` | derivado en código | **regla** |
-| `error_origen` | derivado en código | **regla** |
+| `error_tecnico_llamada` | constante | **tu función** |
+| `conductor_cuelga` | derivado en código | **tu función** |
+| `conductor_no_contesta` | derivado en código | **tu función** |
+| `error_origen` | derivado en código | **tu función** |
+
+«Tu función» = `ProcesarLlamadaDani::procesarLlamada($json, $llamadaConCampos)`. La columna llega en
+`$llamadaConCampos` vacía y la decides tú; ver `plan_2026-12-02_procesar_llamada_dani.md`.
+
 
 > ⚠️ `error_origen` está limitado a `-1, 0, 1, 2, 3` y **`DBTmpLlamadas` lo sobrescribe** según la
 > razón de finalización (líneas 60-66). Una regla sobre él es informativa: casi siempre perderá.

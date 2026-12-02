@@ -6,11 +6,16 @@ use App\Database\DBColumns;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Repositorio de las equivalencias de traduccion ElevenLabs -> `tmp_lotes_det`.
+ * Repositorio de la pestaña **Campos** de equivalencias (ElevenLabs → tmp_lotes_det).
  *
- * Dos piezas (ver `z-eleven-labs/especificacion_mapeo_traduccion.md`):
- *   elevenlabs_mapeos_campo  columna destino <- ruta del JSON, constante o regla
- *   elevenlabs_mapeos_regla  "si <ruta> cumple <condicion> -> <columna> = <valor>"
+ * Es lo único que se configura por base de datos:
+ *
+ *   columna destino  <-  ruta del JSON (varias candidatas), una constante,
+ *                        o lo que calcula la app
+ *
+ * Las REGLAS ya no existen (2026-12-02). Lo que decidían (motivo de fin, banderas,
+ * quién colgó, errores) lo decide `ProcesarLlamadaDani::procesarLlamada()`, que
+ * recibe el JSON completo y las columnas ya resueltas aquí.
  */
 class MapeoTraduccion
 {
@@ -34,37 +39,24 @@ class MapeoTraduccion
         'alfanumerico' => 'Placa: solo letras y números, en MAYÚSCULAS',
     ];
 
-    public const COMPARACIONES = [
-        'igual' => 'es igual a',
-        'diferente' => 'es diferente de',
-        'contiene' => 'contiene',
-        'empieza_por' => 'empieza por',
-        'vacio' => 'está vacío',
-        'no_vacio' => 'no está vacío',
-        'else' => 'en otro caso (si nada más cumplió)',
-    ];
-
     /** @return array<int, object> */
     public function campos(): array
     {
         return DB::table('elevenlabs_mapeos_campo')->orderBy('orden')->get()->all();
     }
 
-    /** @return array<int, object> */
-    public function reglas(): array
-    {
-        return DB::table('elevenlabs_mapeos_regla')
-            ->orderBy('prioridad')
-            ->orderBy('id')
-            ->get()
-            ->all();
-    }
-
     /**
-     * Nombres exactos de `razones_finalizacion` para el select del valor destino.
+     * YA NO SE USA (2026-12-02): existía para el desplegable de "valor destino" de
+     * la pestaña Reglas. Al quitar las reglas nadie lo llama (el payload de `/mapeo`
+     * todavía manda la clave `razones`, pero el JS ya no la lee). Se deja por si se
+     * vuelve a necesitar; se puede borrar con su clave del payload.
+     *
+     * Nombres exactos de `razones_finalizacion`.
      *
      * El pipeline (`DBTmpLlamadas::obtener_id_razon`) compara EXACTO y sensible a
-     * mayúsculas contra esta columna, así que el valor no puede ser texto libre.
+     * mayúsculas contra esa columna: si `procesarLlamada()` devuelve un nombre que no
+     * está aquí, la llamada queda como DESCONOCIDA. Se ofrecen en la previsualización
+     * para que se puedan verificar.
      *
      * @return array<int, object>
      */
@@ -78,92 +70,11 @@ class MapeoTraduccion
     }
 
     /**
-     * Columnas del contrato que admiten valores por regla (banderas y catálogos).
-     *
-     * @return array<int, string>
-     */
-    public function columnasDeRegla(): array
-    {
-        return DB::table('elevenlabs_mapeos_campo')
-            ->where('tipo_origen', 'regla')
-            ->orderBy('orden')
-            ->pluck('campo_destino')
-            ->all();
-    }
-
-    /**
-     * Rutas que se ofrecen como disparador en el editor de reglas.
-     *
-     * @return array<int, string>
-     */
-    public function rutasDisparador(): array
-    {
-        return [
-            'metadata.termination_reason',
-            'metadata.phone_call.call_result',
-            'metadata.phone_call.direction',
-            'metadata.error.error_type',
-            'analysis.call_successful',
-            'has_audio',
-            'status',
-        ];
-    }
-
-    /**
-     * Que valores acepta cada columna de regla.
-     *
-     * No todas admiten texto libre: el pipeline castea distinto segun la columna.
-     * Ofrecer el dominio real evita que una regla escriba algo que despues se lea
-     * al reves o reviente:
-     *   - `razon_finalizacion` se compara EXACTO contra razones_finalizacion.name
-     *   - `exitosa_segun_ia` se compara contra 'TRUE'
-     *   - `error_origen` solo admite -1..3
-     *   - las banderas son columnas `tinyint(1)` en `llamadas`: solo 1, 0 o vacío
-     *
-     * Los dominios de tipo `lista` se validan al guardar: un valor fuera de la
-     * lista se descarta en vez de terminar en una columna tinyint.
-     *
-     * @return array<string, array{tipo: string, opciones?: array<int, string>, nota?: string}>
-     */
-    public function opcionesValorDestino(): array
-    {
-        return [
-            'type' => ['tipo' => 'texto', 'nota' => 'generalmente OUTBOUNDPHONECALL / INBOUNDPHONECALL'],
-            'razon_finalizacion' => ['tipo' => 'razones'],
-            'entro_llamada' => [
-                'tipo' => 'lista',
-                'opciones' => ['1', '0', ''],
-                'nota' => 'se inserta crudo en un tinyint: solo 1, 0 o vacío',
-            ],
-            'error_origen' => [
-                'tipo' => 'lista',
-                'opciones' => ['-1', '0', '1', '2', '3'],
-                'nota' => 'DBTmpLlamadas casi siempre lo sobrescribe con la razón',
-            ],
-            'error_tecnico_llamada' => [
-                'tipo' => 'lista',
-                'opciones' => ['1', '0', ''],
-                'nota' => 'llamadas.error_tecnico_llamada es tinyint(1): solo 1, 0 o vacío',
-            ],
-            'conductor_cuelga' => [
-                'tipo' => 'lista',
-                'opciones' => ['1', '0', ''],
-                'nota' => 'llamadas.conductor_cuelga es tinyint(1): solo 1, 0 o vacío',
-            ],
-            'conductor_no_contesta' => [
-                'tipo' => 'lista',
-                'opciones' => ['1', '0', ''],
-                'nota' => 'llamadas.conductor_no_contesta es tinyint(1): solo 1, 0 o vacío',
-            ],
-        ];
-    }
-
-    /**
      * Guarda las filas de la pestaña "Campos".
      *
-     * Nunca toca las de `tipo_origen = calculado`: son documentacion del contrato,
-     * no configuracion. Un `campo_destino` que no exista en DBColumns se ignora,
-     * para que un POST manipulado no meta columnas inventadas.
+     * Nunca toca las de `tipo_origen = calculado`: son documentación del contrato, no
+     * configuración. Un `campo_destino` que no exista en DBColumns se ignora, para que
+     * un POST manipulado no meta columnas inventadas.
      *
      * @param  array<int, array<string, mixed>>  $filas
      * @return int  filas actualizadas
@@ -206,97 +117,6 @@ class MapeoTraduccion
         });
 
         return $actualizadas;
-    }
-
-    /**
-     * Guarda las reglas: actualiza las que traen `id`, inserta las nuevas y borra
-     * las que vengan en `$eliminar`.
-     *
-     * @param  array<int, array<string, mixed>>  $filas
-     * @param  array<int, int|string>  $eliminar
-     * @return array{actualizadas:int, creadas:int, eliminadas:int}
-     */
-    public function guardarReglas(array $filas, array $eliminar = []): array
-    {
-        $columnas = DBColumns::tmpLotesDet();
-        $comparaciones = array_keys(self::COMPARACIONES);
-        $nombresRazon = DB::table('razones_finalizacion')->pluck('name')->all();
-
-        // Una regla solo aplica si su columna es de tipo `regla`; si se guardara
-        // sobre una columna de campo o constante quedaria inerte y confundiria.
-        $columnasDeRegla = $this->columnasDeRegla();
-
-        // Dominios cerrados (banderas 1/0/vacio, error_origen -1..3): un valor
-        // fuera de la lista revienta contra una columna tinyint al procesar el
-        // lote, asi que se descarta al guardar.
-        $dominios = $this->opcionesValorDestino();
-
-        $resumen = ['actualizadas' => 0, 'creadas' => 0, 'eliminadas' => 0];
-
-        DB::transaction(function () use ($filas, $eliminar, $columnas, $comparaciones, $nombresRazon, $columnasDeRegla, $dominios, &$resumen) {
-            foreach ($eliminar as $id) {
-                $resumen['eliminadas'] += DB::table('elevenlabs_mapeos_regla')
-                    ->where('id', (int) $id)
-                    ->delete();
-            }
-
-            foreach ($filas as $fila) {
-                $destino = (string) ($fila['campo_destino'] ?? '');
-                $ruta = trim((string) ($fila['ruta_origen'] ?? ''));
-                if ($ruta === '' || ! in_array($destino, $columnas, true)) {
-                    continue;
-                }
-
-                if (! in_array($destino, $columnasDeRegla, true)) {
-                    continue;
-                }
-
-                $comparacion = (string) ($fila['comparacion'] ?? 'igual');
-                if (! in_array($comparacion, $comparaciones, true)) {
-                    $comparacion = 'igual';
-                }
-
-                $valorDestino = (string) ($fila['valor_destino'] ?? '');
-
-                // Una razon que no existe deja la llamada en DESCONOCIDO en silencio.
-                if ($destino === 'razon_finalizacion' && ! in_array($valorDestino, $nombresRazon, true)) {
-                    continue;
-                }
-
-                // Fuera del dominio de la columna (ejm "true" en una bandera).
-                if (($dominios[$destino]['tipo'] ?? '') === 'lista'
-                    && ! in_array($valorDestino, $dominios[$destino]['opciones'] ?? [], true)) {
-                    continue;
-                }
-
-                $valores = [
-                    'ruta_origen' => mb_substr($ruta, 0, 200),
-                    'comparacion' => $comparacion,
-                    'valor_origen' => $this->limpiar($fila['valor_origen'] ?? null, 255),
-                    'campo_destino' => $destino,
-                    'valor_destino' => mb_substr($valorDestino, 0, 255),
-                    'prioridad' => (int) ($fila['prioridad'] ?? 100),
-                    'activo' => ! empty($fila['activo']),
-                    'updated_at' => now(),
-                ];
-
-                $id = $fila['id'] ?? null;
-
-                if ($id) {
-                    $resumen['actualizadas'] += DB::table('elevenlabs_mapeos_regla')
-                        ->where('id', (int) $id)
-                        ->update($valores);
-
-                    continue;
-                }
-
-                $valores['created_at'] = now();
-                DB::table('elevenlabs_mapeos_regla')->insert($valores);
-                $resumen['creadas']++;
-            }
-        });
-
-        return $resumen;
     }
 
     private function limpiar(mixed $valor, int $max): ?string

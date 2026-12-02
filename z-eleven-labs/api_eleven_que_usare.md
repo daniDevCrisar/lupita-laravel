@@ -83,7 +83,11 @@ Obtiene **todos los datos** de una llamada específica: transcripción turno a t
 | `metadata.call_duration_secs` | integer | Duración en segundos |
 | `metadata.cost` | integer | Costo en créditos de ElevenLabs |
 | `metadata.cost_fiat` | float | Costo en USD |
-| `metadata.termination_reason` | string | Razón de finalización (`Call ended by remote party`, etc.) |
+| `metadata.termination_reason` | string | **Quién cerró la llamada** y por qué. Es el dato que dice si colgó la IA o el conductor (ver 2.0.bis) |
+| `metadata.error.error_type` | string | Causa técnica cuando la llamada falla (`call_initialization_error`, `llm_error`, `client_disconnected`…) |
+| `metadata.error.code` | integer | Código del error (`1002`, `1011`…) |
+| `metadata.phone_call.call_result` | string | Qué dijo Twilio del marcado: `answered`, `voicemail`, `busy`, `no_answer`, `failed` |
+
 | `metadata.phone_call.direction` | string | Dirección (`outbound` / `inbound`) |
 | `metadata.phone_call.external_number` | string | Número del usuario |
 | `metadata.phone_call.agent_number` | string | Número del agente |
@@ -96,6 +100,23 @@ Obtiene **todos los datos** de una llamada específica: transcripción turno a t
 | `analysis.call_successful` | string | Resultado (`success`, `failure`, etc.) |
 | `analysis.sentiment_analysis` | object | Sentimiento general y por turno |
 | `conversation_initiation_client_data.dynamic_variables` | object | Variables de negocio enviadas al iniciar (ver sección 2.2) |
+
+### 2.0.bis `metadata.termination_reason`: quién colgó (valores medidos)
+
+Este campo es el que dice **quién terminó la llamada**. Valores que ya hemos visto en datos reales:
+
+| `termination_reason` | Qué pasó | Quién colgó |
+|---|---|---|
+| `end_call tool was called.` | la IA ejecutó su herramienta de colgar | **la IA** |
+| `voicemail_detection tool was called.` | la IA detectó buzón y colgó | **la IA** |
+| `All LLMs have failed` | el modelo no respondió y ElevenLabs cerró la llamada | **la IA** (con `error_type = llm_error`) |
+| `Call ended by remote party` | el otro lado cortó | **el conductor** |
+| `No user message received for a long period of time.` | el conductor nunca habló y la plataforma se desconectó | la plataforma (con `error_type = client_disconnected`) |
+| *(vacío)* | la llamada se quedó en `initiated`: nunca se conectó o nunca cerró | nadie (se decide por `call_result` y la antigüedad) |
+
+Ojo: ElevenLabs escribe el mismo motivo de dos formas (`Worker not available` y
+`CALL.IN-PROGRESS.ERROR-VAPIFAULT-WORKER-NOT-AVAILABLE`), así que al compararlo se pasan los guiones
+y guiones bajos a espacios (ver `TraductorElevenLabs::razonFinalizacion()`).
 
 ### 2.1 Estructura de `transcript[]` (cada turno)
 

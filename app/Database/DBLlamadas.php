@@ -1026,9 +1026,12 @@ class DBLlamadas {
     }
 
     public static function mapa_calor_color_bootstrap($valor, $maximo, $texto=false) {
-        $porcentaje = ($valor / $maximo) * 100;
         $color_text='';
         if ($texto) $color_text='text-white';
+
+        if (!($valor + $maximo)) return 'bg-opacity-10 '.$color_text; // Muy bajo
+        $porcentaje = ($valor / $maximo) * 100;
+
         if ($porcentaje < 15) {
             return 'bg-opacity-10 '.$color_text; // Muy bajo
         } elseif ($porcentaje < 30) {

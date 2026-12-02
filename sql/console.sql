@@ -95,3 +95,56 @@ LIMIT 10;
 
 select * from roles
 select * from role_has_permissions
+
+
+select conductor_no_contesta, error_origen ,entro_llamada from llamadas where conductor_no_contesta=1
+
+SELECT vapi_id,conductor_no_contesta,
+       error_origen,
+       entro_llamada,razon_finalizacion_id
+FROM llamadas
+WHERE error_origen=3 and error_tecnico_llamada = 0
+  AND created_at BETWEEN '2026-11-23' AND '2026-12-02';
+
+SELECT CONCAT(
+           'UPDATE llamadas SET ',
+           'conductor_no_contesta = ', IFNULL(conductor_no_contesta, 'NULL'), ', ',
+           'error_origen = ', IFNULL(error_origen, 'NULL'), ', ',
+           'entro_llamada = ', IFNULL(entro_llamada, 'NULL'), ', ',
+           'razon_finalizacion_id = ', IFNULL(razon_finalizacion_id, 'NULL'),
+           ' WHERE vapi_id = ''', vapi_id, ''';'
+       ) AS sql_update
+FROM llamadas
+WHERE  error_origen = 2
+  AND created_at BETWEEN '2026-11-23' AND '2026-12-02'
+
+
+select * from error_origen
+
+select * from razones_finalizacion
+
+
+SELECT vapi_id,conductor_no_contesta,
+       error_origen,
+       entro_llamada,razon_finalizacion_id,error_tecnico_llamada, ia_result_delay_reason_desc, ia_result_comments_text
+FROM llamadas
+WHERE
+  created_at BETWEEN '2026-11-23' AND '2026-12-02' and razon_finalizacion_id=4
+ORDER BY `llamadas`.`ia_result_comments_text` DESC;
+
+
+select * from lupita_bd.elevenlabs_mapeos_regla
+
+SELECT
+    a.vapi_id,
+    a.conductor_cuelga,
+    a.conductor_no_contesta,
+    a.audio_duracion,
+    a.razon_finalizacion_id,
+    MAX(b.mensaje) AS mensaje
+FROM llamadas a
+         LEFT JOIN mensajes b ON b.vapi_id = a.vapi_id
+WHERE a.error_origen = 2
+  AND a.created_at BETWEEN '2026-11-23' AND '2026-12-02'
+GROUP BY
+    a.vapi_id

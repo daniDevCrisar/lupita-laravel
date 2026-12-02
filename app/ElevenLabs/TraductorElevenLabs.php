@@ -8,15 +8,20 @@ use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Convierte el detalle de una llamada en una fila lista para `tmp_lotes_det`
- * y decide si esa llamada entra o no al lote.
+ * Prepara la llamada para `ProcesarLlamadaDani` y maneja el lote alrededor.
  *
- * Es la pieza que faltaba de la Etapa 4 del plan: el `ResolvedorMapeo` dice QUE
- * valor va en cada columna; este servicio arma la fila en el orden del contrato,
- * resuelve los duplicados contra `llamadas` y explica por que una llamada no
- * entra.
+ * Lo que hace (y nada más):
  *
- * NO ESCRIBE NADA. La importacion (Etapa 5) es la que inserta.
+ *   1. `camposParaLaLlamada()` resuelve la pestaña **Campos** de equivalencias
+ *      (rutas del JSON, constantes y lo que calcula la app) → 51 columnas.
+ *   2. `fila()` le pasa eso + el JSON a `ProcesarLlamadaDani::procesarLlamada()`
+ *      y normaliza el resultado a las 51 columnas del contrato.
+ *   3. `evaluar()` aplica las **políticas** (qué estados entran, vencidas, conductor,
+ *      ya importada) para decidir si la llamada se manda a procesar.
+ *   4. `insertar()`, `yaImportadas()`, `yaEnTemporal()` y `resumir()` son la
+ *      fontanería del lote.
+ *
+ * NO decide motivos de fin ni banderas: eso es de `ProcesarLlamadaDani`.
  */
 class TraductorElevenLabs
 {
@@ -57,90 +62,92 @@ class TraductorElevenLabs
     private array $notas = [];
 
     /**
-     * Fila lista para `tmp_lotes_det`, en el orden exacto de DBColumns.
+     * Las 51 columnas de `tmp_lotes_det` con lo que resuelve la pestaña Campos.
      *
-     * @return array<string, string>  columna => valor
+     * Es lo que recibe tu `procesarLlamada()` como `$llamadaConCampos`.
+     *
+     * @return array<string, string>
      */
-    public function fila(array $detalle): array
+    public function camposParaLaLlamada(array $detalle): array
     {
+        $this->notas = [];
         $resuelto = $this->resolvedor->resolver($detalle);
-        $fila = [];
+        $campos = [];
 
         foreach (DBColumns::tmpLotesDet() as $columna) {
-            $fila[$columna] = (string) ($resuelto[$columna]['valor'] ?? '');
+            $campos[$columna] = (string) ($resuelto[$columna]['valor'] ?? '');
         }
 
-        $this->notas = [];
-
-        // DECISION D2 (provisional): en inbound `carrier_name` viene vacio. Antes
-        // de dejar la llamada sin conductor se busca en la base por telefono; si
-        // aparece, se usa el nombre REAL del conductor (el pipeline lo empareja por
-        // nombre). Si no aparece, queda vacio y el pipeline descarta la llamada,
-        // cosa que la previsualizacion informa: no se inventa un nombre.
-        if (trim($fila['conductor']) === '') {
-            $porTelefono = $this->conductorPorTelefono($fila['telefono'] ?? '');
+        // En inbound `carrier_name` viene vacío. Antes de dejar la llamada sin
+        // conductor se busca en la base por teléfono; si aparece, se usa el nombre
+        // real (el pipeline empareja por nombre). Si no aparece queda vacío y la
+        // política `sin_conductor` lo dice: no se inventa un nombre.
+        if (trim($campos['conductor']) === '') {
+            $porTelefono = $this->conductorPorTelefono($campos['telefono']);
 
             if ($porTelefono !== null) {
-                $fila['conductor'] = $porTelefono;
+                $campos['conductor'] = $porTelefono;
                 $this->notas[] = 'Conductor resuelto por teléfono desde la base';
             }
         }
 
-        // Llamada que se quedo colgada (tipicamente `initiated` para siempre): se
-        // importa, pero marcada como error. El motivo de fin se puede configurar y
-        // por defecto es el de "error de conexion", que ademas hace que el pipeline
-        // deje `error_origen = 2`.
-        $vencida = $this->vencimiento($detalle);
+        return $campos;
+    }
 
-        if ($vencida !== null) {
-            $fila['error_tecnico_llamada'] = '1';
+    /**
+     * La fila final: lo que devuelve tu `procesarLlamada()`.
+     *
+     * Se normaliza a las 51 columnas (lo que no devuelvas queda '') para que el
+     * insert no falle.
+     *
+     * @param  array<string, string>  $campos  lo que devolvió `camposParaLaLlamada()`
+     * @return array<string, string>
+     */
+    public function filaDesdeCampos(array $detalle, array $campos): array
+    {
+        // Se resuelve aquí (y no en el constructor) para que el resto del módulo
+        // —Campos, Políticas, la pantalla— siga funcionando mientras se edita la
+        // clase de `procesarLlamada()`.
+        $devuelta = app(ProcesarLlamadaDani::class)->procesarLlamada($detalle, $campos);
+        $fila = [];
 
-            if ($vencida['motivo'] !== '') {
-                $fila['razon_finalizacion'] = $vencida['motivo'];
-            }
-
-            $this->notas[] = $this->mensajeVencida($vencida);
+        foreach (DBColumns::tmpLotesDet() as $columna) {
+            $fila[$columna] = (string) ($devuelta[$columna] ?? '');
         }
 
         return $fila;
     }
 
-    /** Texto único para no repetir el aviso en la previsualización. */
-    private function mensajeVencida(array $vencida): string
+    /**
+     * Atajo: campos + `procesarLlamada()`. Útil para probar una llamada suelta.
+     *
+     * En el flujo normal la app va por pasos (campos → políticas → procesar), porque
+     * las políticas filtran ANTES de llamar a tu función.
+     *
+     * @return array<string, string>
+     */
+    public function fila(array $detalle): array
     {
-        return sprintf(
-            'Vencida: la llamada está en «%s» desde hace %d min (límite %d) → entra al lote marcada como error (%s)',
-            $vencida['estado'],
-            $vencida['minutos'],
-            $vencida['limite'],
-            $vencida['motivo']
-        );
+        return $this->filaDesdeCampos($detalle, $this->camposParaLaLlamada($detalle));
     }
 
     /**
      * ¿La llamada lleva demasiado tiempo en un estado que no cierra?
      *
-     * El problema real (medido el 2026-11-28): de 935 llamadas en 14 días, **350
-     * se quedaron en `initiated`** con duración 0 y 0 mensajes. ElevenLabs no las
-     * pasa a `failed`: quedan ahí para siempre, y con la política anterior se
-     * descartaban en silencio.
+     * Es una **política** (pestaña Política): si el estado está en «Estados que pueden
+     * quedar vencidos» y pasaron más de «Minutos para dar por vencida» desde
+     * `metadata.start_time_unix_secs`, la llamada se puede importar igual.
      *
-     * LA REGLA
-     * Si el `status` está en «Estados que pueden quedar vencidos» y pasaron más de
-     * «Minutos para dar por vencida» desde `metadata.start_time_unix_secs`, la
-     * llamada entra al lote marcada como error.
+     * Ya NO dice qué motivo de fin ponerle: eso lo decide `ProcesarLlamadaDani`.
      *
-     * `$ahora` se puede pasar para las pruebas; en producción es `now()`.
-     *
-     * @return array{estado: string, minutos: int, limite: int, motivo: string}|null
-     *                                                                               null si no está vencida
+     * @return array{estado: string, minutos: int, limite: int}|null
      */
     public function vencimiento(array $detalle, ?Carbon $ahora = null): ?array
     {
         $limite = $this->opciones->minutosParaVencer();
 
         if ($limite <= 0) {
-            return null; // regla desactivada
+            return null; // desactivado
         }
 
         $estado = trim((string) ($detalle['status'] ?? ''));
@@ -149,13 +156,13 @@ class TraductorElevenLabs
             return null;
         }
 
-        // Si el estado ya entra por la política normal, no hace falta la regla: la
-        // llamada se importa igual y marcarla como error sería mentir.
+        // Si el estado ya entra por la política normal, no hace falta: se importa igual.
         if ($this->opciones->estadoEsImportable($estado)) {
             return null;
         }
 
         $inicio = $detalle['metadata']['start_time_unix_secs'] ?? null;
+
         if (! is_numeric($inicio) || (int) $inicio <= 0) {
             return null; // sin hora de inicio no se puede medir
         }
@@ -166,12 +173,7 @@ class TraductorElevenLabs
             return null;
         }
 
-        return [
-            'estado' => $estado,
-            'minutos' => $minutos,
-            'limite' => $limite,
-            'motivo' => $this->opciones->motivoVencida(),
-        ];
+        return ['estado' => $estado, 'minutos' => $minutos, 'limite' => $limite];
     }
 
     /**
@@ -197,12 +199,11 @@ class TraductorElevenLabs
     }
 
     /**
-     * Decide si la llamada entra al lote.
+     * Políticas: ¿esta llamada se manda a `procesarLlamada()`?
      *
-     * Las reglas son las mismas que aplica el pipeline, pero dichas en voz alta:
-     * `DBTmpLlamadas::importar_llamadas_de_tmp_al_sistema()` descarta la llamada
-     * si no tiene conductor, y el pipeline auto-clasifica cuando `llamada_tipo` es 0.
-     * Mejor saberlo antes de crear el lote que descubrirlo en el log.
+     * Son las mismas que aplica el pipeline, dichas en voz alta:
+     * `DBTmpLlamadas` descarta la llamada sin conductor y auto-clasifica cuando
+     * `llamada_tipo` es 0. Mejor saberlo antes de crear el lote.
      *
      * @param  array<string, string>  $fila
      * @return array{incluye: bool, motivos: array<int, string>, avisos: array<int, string>}
@@ -224,14 +225,6 @@ class TraductorElevenLabs
             $motivos[] = 'sin_tipo';
         }
 
-        // Que estados entran al lote se configura desde la pestaña «Política»
-        // (tabla `elevenlabs_opciones`). Por defecto entran `done` y `failed`:
-        // `initiated` es una conversacion que aun no termina, sin transcripcion
-        // ni analisis, y volveria a aparecer despues como `done`.
-        //
-        // Excepcion: una llamada que lleva demasiado tiempo sin cerrar (ver
-        // `vencimiento()`) entra igual, marcada como error. Sin esto, las 350
-        // llamadas que ElevenLabs deja en `initiated` para siempre se perdian.
         $vencida = $this->vencimiento($detalle);
 
         if (! $this->opciones->estadoEsImportable($detalle['status'] ?? null) && $vencida === null) {
@@ -239,12 +232,14 @@ class TraductorElevenLabs
         }
 
         if ($vencida !== null) {
-            $avisos[] = $this->mensajeVencida($vencida);
+            $avisos[] = sprintf(
+                'Vencida: la llamada está en «%s» desde hace %d min (límite %d) → entra igual al lote',
+                $vencida['estado'],
+                $vencida['minutos'],
+                $vencida['limite']
+            );
         }
 
-        // Sin conductor el pipeline NO importa la llamada. Sigue pendiente la
-        // decision D2 (en inbound `carrier_name` viene vacio): hasta entonces se
-        // informa como motivo y no se inventa un conductor.
         if (trim((string) ($fila['conductor'] ?? '')) === '') {
             $motivos[] = 'sin_conductor';
         }
@@ -265,7 +260,6 @@ class TraductorElevenLabs
             $avisos[] = 'Sin fecha prometida interpretable';
         }
 
-        // Avisos que dejó `fila()` (por ejemplo, conductor resuelto por teléfono)
         return [
             'incluye' => $motivos === [],
             'motivos' => array_values(array_unique($motivos)),
@@ -320,7 +314,6 @@ class TraductorElevenLabs
             ->mapWithKeys(fn ($id) => [$id => true])
             ->all();
     }
-
 
     /**
      * Ids de conversación que ya están en `llamadas`, por cualquiera de las dos

@@ -6,26 +6,24 @@ use DateTimeImmutable;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Resuelve el JSON de detalle de una llamada contra las equivalencias guardadas.
+ * Resuelve el JSON de detalle de una llamada contra las equivalencias de **Campos**.
  *
- * Es el motor que usara el traductor de la Etapa 4b, y hoy lo ejercita el boton
- * "Probar" de la pantalla: por cada columna de `tmp_lotes_det` dice que valor se
- * escribiria y de donde salio. Asi se valida el mapeo SIN importar nada.
+ * Es el paso 2 del flujo: asistentes → **campos** → `ProcesarLlamadaDani`.
+ * Por cada columna de `tmp_lotes_det` dice qué valor sale y de dónde:
  *
- * Orden de resolucion (ver `z-eleven-labs/especificacion_mapeo_traduccion.md`):
- *   1. `calculado`  -> no aplica (lo resuelve el codigo)
+ *   1. `calculado`  -> lo pone la app (vapi_id, audio, mensajes, analizador…)
  *   2. `constante`  -> valor fijo
- *   3. `campo`      -> ruta + transformacion, o valor por defecto si no existe
- *   4. `regla`      -> primera regla que cumple (por prioridad), o el por defecto
+ *   3. `campo`      -> ruta del JSON + transformación (o el valor por defecto)
+ *
+ * Las REGLAS ya no existen (2026-12-02): lo que decidían lo decide
+ * `ProcesarLlamadaDani::procesarLlamada()`.
  */
 class ResolvedorMapeo
 {
     public const ESTADO_CAMPO = 'campo';
     public const ESTADO_CONSTANTE = 'constante';
     public const ESTADO_DEFECTO = 'defecto';
-    public const ESTADO_REGLA = 'regla';
     public const ESTADO_CALCULADO = 'calculado';
-    public const ESTADO_SIN_REGLA = 'sin_regla';
 
     public function __construct(
         private readonly MapeoTraduccion $mapeo,
@@ -44,9 +42,8 @@ class ResolvedorMapeo
         $campos = $this->mapeo->campos();
         $calculados = $this->calculados($detalle);
         $salida = [];
-        $porRegla = [];
 
-        // ---- 1 y 2: calculadas, constantes y lecturas directas
+        // ---- calculadas, constantes y lecturas directas
         foreach ($campos as $campo) {
             $destino = $campo->campo_destino;
 
@@ -55,18 +52,6 @@ class ResolvedorMapeo
                     'valor' => (string) ($calculados[$destino]['valor'] ?? ''),
                     'estado' => self::ESTADO_CALCULADO,
                     'nota' => (string) ($calculados[$destino]['nota'] ?? $campo->descripcion),
-                ];
-
-                continue;
-            }
-
-            if ($campo->tipo_origen === 'regla') {
-                // Se llenan en el paso 3; quedan marcadas para saber cuales faltaron.
-                $porRegla[$destino] = true;
-                $salida[$destino] = [
-                    'valor' => (string) ($campo->valor_por_defecto ?? ''),
-                    'estado' => self::ESTADO_SIN_REGLA,
-                    'nota' => (string) $campo->descripcion,
                 ];
 
                 continue;
@@ -155,31 +140,6 @@ class ResolvedorMapeo
             ];
         }
 
-        // ---- 3: reglas, por prioridad; para la misma columna gana la primera
-        $yaResuelto = [];
-
-        foreach ($this->mapeo->reglas() as $regla) {
-            $destino = $regla->campo_destino;
-
-            if (! $regla->activo || ! isset($porRegla[$destino]) || isset($yaResuelto[$destino])) {
-                continue;
-            }
-
-            $lectura = $this->leerRuta($detalle, (string) $regla->ruta_origen);
-
-            if (! $this->cumple($lectura['valor'], (string) $regla->comparacion, $regla->valor_origen)) {
-                continue;
-            }
-
-            $salida[$destino] = [
-                'valor' => (string) $regla->valor_destino,
-                'estado' => self::ESTADO_REGLA,
-                'nota' => $regla->ruta_origen . ' ' . $regla->comparacion
-                    . ($regla->valor_origen !== null ? ' "' . $regla->valor_origen . '"' : ''),
-            ];
-            $yaResuelto[$destino] = true;
-        }
-
         return $salida;
     }
 
@@ -203,11 +163,14 @@ class ResolvedorMapeo
 
         $transcript = is_array($detalle['transcript'] ?? null) ? $detalle['transcript'] : [];
 
+        // EL ANÁLISIS DE LA TRANSCRIPCIÓN SE EJECUTA AQUÍ, siempre, antes de que la
+        // llamada llegue a `ProcesarLlamadaDani::procesarLlamada()`. Deja listos
+        // `analisis_transcripcion` (BUZON, NO HABLA, CUELGA, fragmentos de carga…) y
+        // `conductor_contesta_pero_no_habla`; los dos viajan en `$llamadaConCampos`.
         $mensajesConten = $this->mensajes->construir($transcript);
         $turnos = $this->mensajes->turnos($transcript);
 
-        // El analisis necesita la razon ya resuelta y la duracion real.
-        $razon = $this->razonResuelta($detalle);
+        $razon = $this->razonParaElAnalizador($detalle);
         $duracion = (int) ($detalle['metadata']['call_duration_secs'] ?? 0);
 
         $this->analizador->procesar($mensajesConten, $duracion, $razon);
@@ -373,29 +336,28 @@ class ResolvedorMapeo
     }
 
     /**
-     * La razon tal como la resuelven las reglas (para el analizador, que decide
-     * "CUELGA" / "NO HABLA" mirando el motivo de fin).
+     * La razón que necesita el **analizador**, no la de la fila.
+     *
+     * `AnalizadorTranscripcion` decide «NO HABLA» y «CUELGA» mirando quién cerró la
+     * llamada. Eso se lee directo de `termination_reason`, sin reglas y sin depender
+     * de lo que devuelva tu función (que corre después, y sólo para la fila).
+     *
+     * Es el único dato que el analizador necesita de ahí: el resto (buzón, frases de
+     * carga) sale de la transcripción.
      */
-    private function razonResuelta(array $detalle): string
+    private function razonParaElAnalizador(array $detalle): string
     {
-        $yaResuelto = [];
+        $motivo = mb_strtolower((string) ($detalle['metadata']['termination_reason'] ?? ''));
 
-        foreach ($this->mapeo->reglas() as $regla) {
-            if (! $regla->activo || $regla->campo_destino !== 'razon_finalizacion') {
-                continue;
-            }
-            if (isset($yaResuelto[$regla->prioridad])) {
-                continue;
-            }
-
-            $lectura = $this->leerRuta($detalle, (string) $regla->ruta_origen);
-
-            if ($this->cumple($lectura['valor'], (string) $regla->comparacion, $regla->valor_origen)) {
-                return (string) $regla->valor_destino;
-            }
-        }
-
-        return '';
+        return match (true) {
+            str_contains($motivo, 'end_call tool') => 'assistant-ended-call',
+            str_contains($motivo, 'voicemail_detection') => 'assistant-ended-call',
+            // «All LLMs have failed»: el modelo falló y ElevenLabs cerró la llamada,
+            // o sea la cerró la IA (misma decisión que se tomó para la razón).
+            str_contains($motivo, 'llms have failed') => 'assistant-ended-call',
+            str_contains($motivo, 'remote party') => 'customer-ended-call',
+            default => '',
+        };
     }
 
     private function agenteDe(string $agentId): ?object
@@ -524,7 +486,10 @@ class ResolvedorMapeo
     }
 
     /**
-     * Fecha local del inicio de la llamada, para mostrar en la pantalla.
+     * Fecha local (UTC-5) del inicio de la llamada, para mostrar en la pantalla.
+     *
+     * El epoch de la API es UTC; `America/Lima` es UTC-5 y no tiene horario de
+     * verano, asi que es lo mismo que restar 5 horas. Formato aaaa-mm-dd hh:mm.
      */
     public function inicioLocal(array $detalle): string
     {
@@ -534,7 +499,7 @@ class ResolvedorMapeo
         }
 
         return (new DateTimeImmutable('@' . $inicio))
-            ->setTimezone(new \DateTimeZone(config('app.timezone')))
-            ->format('Y-m-d H:i:s');
+            ->setTimezone(new \DateTimeZone('America/Lima'))
+            ->format('Y-m-d H:i');
     }
 }
