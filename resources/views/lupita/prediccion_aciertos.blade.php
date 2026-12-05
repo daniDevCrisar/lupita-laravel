@@ -45,6 +45,12 @@
                 pares propios y al menos la mitad de los pares de la placa
                 (misma regla que usa la calculadora y el API).
                 <a href="{{ route('lupita.prediccion.presenta') }}">&larr; Volver a la calculadora</a>
+                &middot;
+                <a href="{{ route('lupita.prediccion.modelo') }}">Probar el modelo GBR (ancla &rarr; ref)</a>
+                &middot;
+                <a href="{{ route('lupita.prediccion.modelo.aciertos') }}">Aciertos del modelo GBR &rarr;</a>
+                &middot;
+                <a href="{{ route('lupita.prediccion.comparacion') }}">Comparar actual vs GBR &rarr;</a>
             </p>
         </div>
     </div>

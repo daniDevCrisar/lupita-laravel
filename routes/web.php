@@ -30,6 +30,7 @@ use App\Http\Controllers\TiemposPromedioVerController;
 use App\Http\Controllers\UsuariosController;
 use App\Http\Controllers\PermisosController;
 use App\Http\Controllers\PrediccionController;
+use App\Http\Controllers\PrediccionModeloController;
 use App\Http\Controllers\ElevenLabsController;
 use App\Http\Controllers\VerificarReferenciasController;
 // `PalabrasController` ya existe para /lupita/palabras: el de Ubicaciones va con alias
@@ -152,6 +153,15 @@ Route::middleware(['auth'])->group(function () {
             ->name('lupita.prediccion.guardadas.borrar')
             ->middleware('permission:ver tiempos');
         Route::get('/prediccion/aciertos', [PrediccionController::class, 'aciertos'])->name('lupita.prediccion.aciertos')
+            ->middleware('permission:ver tiempos');
+        // modelo GBR entrenado: ancla -> referencia a predecir (app/ModeloGBR)
+        Route::get('/prediccion/modelo', [PrediccionModeloController::class, 'index'])->name('lupita.prediccion.modelo')
+            ->middleware('permission:ver tiempos');
+        Route::get('/prediccion/modelo/aciertos', [PrediccionModeloController::class, 'aciertos'])
+            ->name('lupita.prediccion.modelo.aciertos')
+            ->middleware('permission:ver tiempos');
+        Route::get('/prediccion/modelo/comparacion', [PrediccionModeloController::class, 'comparacion'])
+            ->name('lupita.prediccion.comparacion')
             ->middleware('permission:ver tiempos');
         // guarda las predicciones de la corrida de aciertos en prediccion_resultados
         Route::post('/prediccion/aciertos/guardar', [PrediccionController::class, 'guardar_aciertos'])->name('lupita.prediccion.aciertos.guardar')
@@ -280,7 +290,7 @@ Route::middleware(['auth'])->group(function () {
             ->name('lupita.ubicaciones.clientes.editar')->middleware('role:admin');
         Route::post('/ubicaciones/clientes/{id}', [ClientesController::class, 'actualizar'])
             ->name('lupita.ubicaciones.clientes.actualizar')->middleware('role:admin');
-        //--- Rutas que quedaron con ubigeo en el id (el SP no encontró local) ---
+        //--- Rutas que quedaron con ubigeo en el id (el SP no encontrï¿½ local) ---
         Route::get('/ubicaciones/rutas-ubigeo', [RutasUbigeoController::class, 'index'])
             ->name('lupita.ubicaciones.rutas_ubigeo')->middleware('role:admin');
         //--- Fusionar locales repetidos (simula antes de escribir) ---

@@ -148,3 +148,23 @@ WHERE a.error_origen = 2
   AND a.created_at BETWEEN '2026-11-23' AND '2026-12-02'
 GROUP BY
     a.vapi_id
+
+
+select * from referencias limit 1
+
+SELECT
+    ref,
+    trt_id,
+    conductor_id,
+    ruta_id,
+    placa,
+    fin_descargue,
+    inicio_descargue,
+    qr_llegada_destino,
+    inicio_ruta,
+    fin_de_carga,
+    inicio_de_carga,
+    presenta_para_carga
+FROM referencias
+WHERE presenta_para_carga IS NOT NULL
+  AND CAST(presenta_para_carga AS CHAR) NOT LIKE '0000-00-00%';

@@ -134,6 +134,9 @@
                         <li><a class="dropdown-item" href="{{route('lupita.comportamiento')}}"><i class="bi bi-person-lines-fill"></i> Comportamiento</a></li>
                         <li><a class="dropdown-item" href="{{route('lupita.prediccion.presenta')}}"><i class="bi bi-clock-history"></i> Predecir carga</a></li>
                         <li><a class="dropdown-item" href="{{route('lupita.prediccion.aciertos')}}"><i class="bi bi-bullseye"></i> Aciertos de la predicción</a></li>
+                        <li><a class="dropdown-item" href="{{route('lupita.prediccion.modelo')}}"><i class="bi bi-cpu"></i> Modelo GBR (ancla &rarr; ref)</a></li>
+                        <li><a class="dropdown-item" href="{{route('lupita.prediccion.modelo.aciertos')}}"><i class="bi bi-bullseye"></i> Aciertos del modelo GBR</a></li>
+                        <li><a class="dropdown-item" href="{{route('lupita.prediccion.comparacion')}}"><i class="bi bi-columns-gap"></i> Actual vs GBR</a></li>
                         <li><a class="dropdown-item" href="{{route('lupita.prediccion.documentacion')}}"><i class="bi bi-braces"></i> API de predicción</a></li>
                         <li><a class="dropdown-item" href="{{route('lupita.prediccion.geoapify')}}"><i class="bi bi-cloud-check"></i> Uso de Geoapify</a></li>
                         @endcan
