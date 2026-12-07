@@ -238,6 +238,7 @@ ALTER TABLE rutas
 # ///////////-------------------------------------V3
 # /////////vs2
 
+call sp_actualizar_ruta_id(1186617);
 
 
 DELIMITER $$
@@ -308,6 +309,7 @@ BEGIN
 
     SET v_origen_limpio = REPLACE(v_origen_limpio, '(', ' ');
     SET v_origen_limpio = REPLACE(v_origen_limpio, ')', ' ');
+    SET v_origen_limpio = REGEXP_REPLACE(v_origen_limpio, '\\s+', ' ');
 
     SET v_origen_limpio = REGEXP_REPLACE(v_origen_limpio, '^(ENVIO|DESPACHO|CARGA|RETORNO|RECOJO)\\s+(PT|PLANTA)?\\s*', '');
     -- Eliminar AJEPER y PT/PLANTA al final
@@ -318,6 +320,7 @@ BEGIN
     SET v_destino_limpio = v_destino_raw;
     SET v_destino_limpio = REPLACE(v_destino_limpio, '(', ' ');
     SET v_destino_limpio = REPLACE(v_destino_limpio, ')', ' ');
+    SET v_destino_limpio = REGEXP_REPLACE(v_destino_limpio, '\\s+', ' ');
 
     SET v_origen_limpio  = REGEXP_REPLACE(v_origen_limpio,  '\\[|\\]|\\(|\\)|\\*|\\+|\\?|\\^|\\$|\\\\|-', ' ');
     SET v_destino_limpio = REGEXP_REPLACE(v_destino_limpio, '\\[|\\]|\\(|\\)|\\*|\\+|\\?|\\^|\\$|\\\\|-', ' ');

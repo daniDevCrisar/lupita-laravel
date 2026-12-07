@@ -34,7 +34,15 @@
         };
         $num = fn ($valor) => $valor === null ? '—' : number_format((float) $valor, 2, ',', '.');
         $pct = fn ($valor) => $valor === null ? '—' : number_format((float) $valor, 1, ',', '.') . '%';
-        $coloresBanda = ['0_24h' => 'success', '24_72h' => 'info text-dark', '72h_mas' => 'warning text-dark'];
+
+        // NUEVOS COLORES PARA TUS BANDAS
+        $coloresBanda = [
+            '0_12h' => 'success',
+            '12_24h' => 'info text-dark',
+            '24_48h' => 'warning text-dark',
+            '48h_mas' => 'danger'
+        ];
+
         $rango = 'toda la historia';
         if ($c->desde !== null && $c->hasta !== null) {
             $rango = $c->desde->format('d/m/Y') . ' – ' . $c->hasta->format('d/m/Y');
@@ -49,16 +57,13 @@
         <div class="col-12">
             <h1><i class="bi bi-columns-gap"></i> Comparación: motor actual vs GBR</h1>
             <p class="text-muted small mb-1">
-                Se eval&uacute;an <strong>las mismas referencias</strong> contra la misma
+                Se evalúan <strong>las mismas referencias</strong> contra la misma
                 <code>presenta_para_carga</code> real. El motor actual usa el <code>fin_descargue</code> del viaje
-                anterior como ancla; el GBR usa el primer hito disponible del mismo viaje, que en estas filas es
-                el <code>fin_descargue</code>. La comparaci&oacute;n se hace por referencia objetivo.
+                anterior como ancla; el GBR usa el primer hito disponible del mismo viaje.
             </p>
             <p class="text-muted small mb-0">
-                El error es <code>predicho − real</code>. Las m&eacute;tricas usan s&oacute;lo filas donde ambos tienen
-                error y el error absoluto es &le; <strong>{{ $c->tope_kpi_min }} min (7 d&iacute;as)</strong>, el mismo
-                tope del entrenamiento GBR. Si el l&iacute;mite es menor que las refs del rango, se eval&uacute;an las
-                m&aacute;s recientes del motor actual.
+                El error es <code>predicho − real</code>. Las métricas usan sólo filas donde ambos tienen
+                error y el error absoluto es &le; <strong>{{ $c->tope_kpi_min }} min (7 días)</strong>.
                 <a href="{{ route('lupita.prediccion.aciertos') }}">&larr; Aciertos del motor actual</a>
                 &middot;
                 <a href="{{ route('lupita.prediccion.modelo.aciertos') }}">Aciertos del GBR &rarr;</a>
@@ -91,21 +96,14 @@
                         @endforeach
                     </select>
                 </div>
-                <div class="col-md-2">
-                    <label class="form-label">Escenario GBR</label>
-                    <select name="escenario" class="form-select">
-                        @foreach($escenarios as $clave => $etiqueta)
-                            <option value="{{ $clave }}" @selected($c->escenario === $clave)>{{ $etiqueta }}</option>
-                        @endforeach
-                    </select>
-                </div>
+                <!-- SE ELIMINÓ EL SELECTOR DE ESCENARIO -->
                 <div class="col-md-2">
                     <button class="btn btn-primary w-100"><i class="bi bi-arrow-repeat"></i> Comparar</button>
                     <div class="text-muted" style="font-size:.7rem">
                         @if(($calculo_ms ?? 0) > 250)
                             calculada ahora en {{ number_format(($calculo_ms ?? 0) / 1000, 1, ',', '.') }} s ·
                         @else
-                            servida de cach&eacute; (menos de 10 min) ·
+                            servida de caché (menos de 10 min) ·
                         @endif
                         <a href="{{ route('lupita.prediccion.comparacion', array_merge(request()->query(), ['refrescar' => 1])) }}">
                             recalcular
@@ -130,7 +128,7 @@
 
     @if($c->comparables === 0)
         <div class="alert alert-warning">
-            No hay referencias comparables con estos filtros. Prob&aacute; otro rango, m&aacute;s filas o sin placa.
+            No hay referencias comparables con estos filtros. Probá otro rango, más filas o sin placa.
         </div>
     @else
         <div class="row g-3 mb-3">
@@ -159,7 +157,6 @@
                 <div class="card h-100 border-dark">
                     <div class="card-header bg-dark text-white">
                         <strong>GBR</strong>
-                        <span class="small">· {{ $escenarios[$c->escenario] ?? $c->escenario }}</span>
                     </div>
                     <div class="card-body py-2">
                         <div class="fs-4 fw-bold">
@@ -211,7 +208,7 @@
         </div>
 
         <div class="card mb-3">
-            <div class="card-header"><strong>Comparaci&oacute;n por banda</strong></div>
+            <div class="card-header"><strong>Comparación por banda</strong></div>
             <div class="table-responsive">
                 <table class="table table-sm table-bordered align-middle mb-0">
                     <thead class="table-light">
@@ -294,7 +291,7 @@
                         <th>Banda</th>
                         <th class="text-success">Real</th>
                         <th>Motor actual</th>
-                        <th>GBR<br><span class="fw-normal small">{{ $escenarios[$c->escenario] ?? $c->escenario }}</span></th>
+                        <th>GBR</th>
                         <th>Diferencia</th>
                         <th>Ruta / planta</th>
                         <th></th>
@@ -351,7 +348,7 @@
                             </td>
                             <td class="small text-nowrap">
                                 <a class="btn btn-sm btn-outline-primary py-0 px-1"
-                                   href="{{ route('lupita.prediccion.modelo', ['ancla' => $fila->ancla_ref, 'ref' => $fila->ref, 'banda' => 'auto', 'escenario' => $c->escenario]) }}"
+                                   href="{{ route('lupita.prediccion.modelo', ['ancla' => $fila->ancla_ref, 'ref' => $fila->ref, 'banda' => 'auto']) }}"
                                    title="Abrir el detalle GBR de esta predicción">
                                     <i class="bi bi-search"></i>
                                 </a>

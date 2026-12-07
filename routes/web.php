@@ -587,3 +587,30 @@ Route::get('/livewire/discover', function() {
         ]);
     }
 });
+
+Route::get('/error', function () {
+    $logPath = storage_path('logs/laravel.log');
+
+    if (!File::exists($logPath)) {
+        return response('No se encontró el archivo de log.', 404);
+    }
+
+    $lines = file($logPath);
+    $startIndex = null;
+
+    // Buscar de atrás hacia adelante la última entrada de log con timestamp
+    for ($i = count($lines) - 1; $i >= 0; $i--) {
+        if (preg_match('/^\[\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}/', $lines[$i])) {
+            $startIndex = $i;
+            break;
+        }
+    }
+
+    if ($startIndex === null) {
+        return response('<pre>' . e(implode('', array_slice($lines, -100))) . '</pre>');
+    }
+
+    $errorLines = array_slice($lines, $startIndex);
+
+    return response('<pre>' . e(implode('', $errorLines)) . '</pre>');
+});

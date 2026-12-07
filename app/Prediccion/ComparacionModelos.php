@@ -3,36 +3,17 @@
 namespace App\Prediccion;
 
 use stdClass;
+use App\Http\Controllers\PrediccionController;
 
-/**
- * Compara el motor actual con el modelo GBR sobre las MISMAS referencias.
- *
- * El motor actual usa como ancla el `fin_descargue` del viaje anterior. El GBR
- * usa el primer hito disponible del viaje anterior con la prioridad del
- * entrenamiento; cuando ese viaje tiene `fin_descargue`, ambos ven el mismo
- * ancla. Por eso la comparacion se hace por `ref` objetivo: son las refs que
- * los dos modelos pudieron evaluar, contra la misma `presenta_para_carga` real.
- *
- * Las metricas se calculan sobre la interseccion y con el mismo tope de KPI del
- * entrenamiento (7 dias) para los dos modelos. Asi la diferencia de MAE no sale
- * de medir con varas distintas.
- */
 class ComparacionModelos
 {
     /** Tope de error absoluto del KPI del entrenamiento GBR. */
     public const TOPE_KPI_MIN = 10080;
 
-    /**
-     * @param  array{desde?:?string,hasta?:?string,placa?:?string,limite?:int|string,escenario?:?string}  $filtros
-     */
     public static function comparar(array $filtros = []): stdClass
     {
-        $escenario = in_array(($filtros['escenario'] ?? null), ModeloGbr::ESCENARIOS, true)
-            ? (string) $filtros['escenario']
-            : 'normal';
-
         $limite = (int) ($filtros['limite'] ?? 40);
-        if (!in_array($limite, \App\Http\Controllers\PrediccionController::FILAS_ACIERTOS, true)) {
+        if (!in_array($limite, PrediccionController::FILAS_ACIERTOS, true)) {
             $limite = 40;
         }
 
@@ -42,20 +23,17 @@ class ComparacionModelos
             'placa' => trim((string) ($filtros['placa'] ?? '')),
         ];
 
-        // El motor actual se corre con el limite pedido. El GBR se corre con su
-        // tope para que la interseccion no se pierda por filas que el motor
-        // actual descarta (sin ruta, hueco fuera de dominio, etc.).
+        // 1. Correr el motor actual
         $actual = Servicio::backtest($comunes + [
-            'limite' => $limite,
-            'horizonte_max_h' => 0,
-        ]);
+                'limite' => $limite,
+                'horizonte_max_h' => 0,
+            ]);
 
+        // 2. Correr el nuevo modelo GBR
         $gbr = ModeloGbr::backtest($comunes + [
-            'limite' => 2000,
-            'banda' => 'auto',
-            'escenario' => $escenario,
-            'solo_validos' => false,
-        ]);
+                'limite' => 2000,
+                'banda' => 'auto',
+            ]);
 
         $porRef = [];
         foreach ($gbr->todas_filas as $fila) {
@@ -78,11 +56,9 @@ class ComparacionModelos
             $anclaRef = (string) ($filaActual->ancla_ref ?? '');
             $filaGbr = $porRef[$ref] ?? null;
 
-            // Si el GBR no entro en su tope de 2000, o si un empate de
-            // `presenta_para_carga` le hizo elegir otra ancla, se recalcula con
-            // la MISMA ancla del motor actual para no comparar refs distintas.
             if ($filaGbr === null || (string) ($filaGbr->ancla_ref ?? '') !== $anclaRef) {
-                $conAnclaActual = ModeloGbr::predecir($anclaRef, $ref, 'auto', $escenario);
+                $conAnclaActual = ModeloGbr::predecir($anclaRef, $ref, 'auto');
+
                 if (!$conAnclaActual->ok) {
                     $sinGbr++;
                     continue;
@@ -91,17 +67,25 @@ class ComparacionModelos
             }
 
             $errorActual = $filaActual->error_min !== null ? (float) $filaActual->error_min : null;
-            $escenarioGbr = $filaGbr->escenarios[$escenario] ?? null;
-            $errorGbr = $escenarioGbr->error_min ?? null;
-            $errorGbr = $errorGbr !== null ? (float) $errorGbr : null;
+
+            // --- AQUÍ ESTÁ LA CORRECCIÓN CLAVE ---
+            // Si el GBR no trae error_min, lo calculamos con la fecha estimada contra la real
+            $errorGbr = null;
+            if (isset($filaGbr->presenta)) {
+                $realTimestamp = strtotime((string)$filaActual->real);
+                $predGbrTimestamp = strtotime((string)$filaGbr->presenta);
+                if ($realTimestamp && $predGbrTimestamp) {
+                    $errorGbr = ($predGbrTimestamp - $realTimestamp) / 60; // Diferencia en minutos
+                }
+            }
 
             $filas[] = (object) [
                 'ref' => $ref,
                 'placa' => (string) ($filaActual->placa ?? ''),
                 'ancla_ref' => (string) ($filaActual->ancla_ref ?? ''),
-                'ancla' => $filaGbr->ancla,
-                'hito' => $filaGbr->hito,
-                'banda' => $filaGbr->banda,
+                'ancla' => $filaGbr->ancla ?? null,
+                'hito' => $filaGbr->hito ?? null,
+                'banda' => $filaGbr->banda ?? 'auto',
                 'horizonte_min' => (int) ($filaActual->horizonte_min ?? 0),
                 'real' => $filaActual->real,
                 'actual' => (object) [
@@ -109,12 +93,12 @@ class ComparacionModelos
                     'error_min' => $errorActual,
                 ],
                 'gbr' => (object) [
-                    'presenta' => $escenarioGbr->presenta ?? null,
-                    'error_min' => $errorGbr,
+                    'presenta' => $filaGbr->presenta ?? null,
+                    'error_min' => $errorGbr, // Ahora sí tiene valor
                 ],
-                'ruta_elegida' => $filaGbr->ruta_elegida,
-                'ruta' => $filaGbr->ruta,
-                'planta' => $filaGbr->planta,
+                'ruta_elegida' => $filaGbr->ruta_elegida ?? null,
+                'ruta' => $filaGbr->ruta ?? null,
+                'planta' => $filaGbr->planta ?? null,
             ];
         }
 
@@ -187,7 +171,6 @@ class ComparacionModelos
                 'fuera_kpi' => $fueraKpi,
             ],
             'kpis_banda' => $kpisBanda,
-            'escenario' => $escenario,
             'comparables' => count($filas),
             'actual_evaluadas' => count($actual->filas),
             'gbr_evaluadas' => count($gbr->todas_filas),
@@ -200,7 +183,6 @@ class ComparacionModelos
         ];
     }
 
-    /** Adapta el resultado de `ModeloGbr::predecir()` a una fila de comparacion. */
     private static function filaGbrDesdeResultado(stdClass $resultado, string $anclaRef): stdClass
     {
         return (object) [
@@ -211,7 +193,8 @@ class ComparacionModelos
             'ruta' => $resultado->ruta,
             'ruta_elegida' => $resultado->ruta_elegida,
             'planta' => $resultado->planta_clave,
-            'escenarios' => $resultado->escenarios,
+            'presenta' => $resultado->presenta,
+            // Al no tener error_min, lo dejamos en null y lo calculamos en el bucle principal
         ];
     }
 }
