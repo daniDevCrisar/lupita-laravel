@@ -12,9 +12,13 @@ class ComparacionModelos
 
     public static function comparar(array $filtros = []): stdClass
     {
-        $limite = (int) ($filtros['limite'] ?? 40);
-        if (!in_array($limite, PrediccionController::FILAS_ACIERTOS, true)) {
-            $limite = 40;
+        $limite = (int) ($filtros['limite'] ?? 0);
+
+        // Si el límite es 0 (todas), pedimos 10000 al motor actual y al GBR
+        $limiteActual = ($limite === 0) ? 10000 : $limite;
+
+        if ($limite !== 0 && !in_array($limite, PrediccionController::FILAS_ACIERTOS, true)) {
+            $limiteActual = 40;
         }
 
         $comunes = [
@@ -25,13 +29,13 @@ class ComparacionModelos
 
         // 1. Correr el motor actual
         $actual = Servicio::backtest($comunes + [
-                'limite' => $limite,
+                'limite' => $limiteActual,
                 'horizonte_max_h' => 0,
             ]);
 
-        // 2. Correr el nuevo modelo GBR
+        // 2. Correr el nuevo modelo GBR (trae todas para cruzar)
         $gbr = ModeloGbr::backtest($comunes + [
-                'limite' => 2000,
+                'limite' => 10000,
                 'banda' => 'auto',
             ]);
 
@@ -50,15 +54,16 @@ class ComparacionModelos
 
         $filas = [];
         $sinGbr = 0;
+        $escenariosList = ['perfecta', 'rapido', 'normal', 'consenso', 'base_ajustada', 'tardado'];
 
         foreach ($actual->filas as $filaActual) {
             $ref = (string) ($filaActual->ref ?? '');
             $anclaRef = (string) ($filaActual->ancla_ref ?? '');
             $filaGbr = $porRef[$ref] ?? null;
 
+            // Si el GBR no tiene esta ref o usó otra ancla, la recalculamos 1 a 1
             if ($filaGbr === null || (string) ($filaGbr->ancla_ref ?? '') !== $anclaRef) {
                 $conAnclaActual = ModeloGbr::predecir($anclaRef, $ref, 'auto');
-
                 if (!$conAnclaActual->ok) {
                     $sinGbr++;
                     continue;
@@ -68,15 +73,26 @@ class ComparacionModelos
 
             $errorActual = $filaActual->error_min !== null ? (float) $filaActual->error_min : null;
 
-            // --- AQUÍ ESTÁ LA CORRECCIÓN CLAVE ---
-            // Si el GBR no trae error_min, lo calculamos con la fecha estimada contra la real
-            $errorGbr = null;
-            if (isset($filaGbr->presenta)) {
-                $realTimestamp = strtotime((string)$filaActual->real);
-                $predGbrTimestamp = strtotime((string)$filaGbr->presenta);
-                if ($realTimestamp && $predGbrTimestamp) {
-                    $errorGbr = ($predGbrTimestamp - $realTimestamp) / 60; // Diferencia en minutos
+            // Extraer los 6 escenarios y calcular el error de cada uno
+            $escenariosConError = [];
+            foreach ($escenariosList as $clave) {
+                $escData = $filaGbr->escenarios[$clave] ?? null;
+                $err = null;
+                $presenta = null;
+
+                if ($escData && isset($escData->presenta)) {
+                    $presenta = $escData->presenta;
+                    $realTs = strtotime((string)$filaActual->real);
+                    $predTs = strtotime((string)$presenta);
+                    if ($realTs && $predTs) {
+                        $err = ($predTs - $realTs) / 60;
+                    }
                 }
+
+                $escenariosConError[$clave] = (object) [
+                    'presenta' => $presenta,
+                    'error_min' => $err
+                ];
             }
 
             $filas[] = (object) [
@@ -93,8 +109,7 @@ class ComparacionModelos
                     'error_min' => $errorActual,
                 ],
                 'gbr' => (object) [
-                    'presenta' => $filaGbr->presenta ?? null,
-                    'error_min' => $errorGbr, // Ahora sí tiene valor
+                    'escenarios' => $escenariosConError
                 ],
                 'ruta_elegida' => $filaGbr->ruta_elegida ?? null,
                 'ruta' => $filaGbr->ruta ?? null,
@@ -112,10 +127,9 @@ class ComparacionModelos
 
         foreach ($filas as $fila) {
             $a = $fila->actual->error_min;
-            $g = $fila->gbr->error_min;
-            if ($a === null || $g === null) {
-                continue;
-            }
+            $g = $fila->gbr->escenarios['normal']->error_min ?? null;
+
+            if ($a === null || $g === null) continue;
 
             if (abs($a) > self::TOPE_KPI_MIN || abs($g) > self::TOPE_KPI_MIN) {
                 $fueraKpi++;
@@ -132,26 +146,41 @@ class ComparacionModelos
 
             $absA = abs($a);
             $absG = abs($g);
-            if ($absA < $absG) {
-                $ganaActual++;
-            } elseif ($absG < $absA) {
-                $ganaGbr++;
-            } else {
-                $empates++;
-            }
+            if ($absA < $absG) $ganaActual++;
+            elseif ($absG < $absA) $ganaGbr++;
+            else $empates++;
         }
 
         $resumenActual = Aciertos::resumir($erroresActual);
         $resumenGbr = Aciertos::resumir($erroresGbr);
 
+        // --- NUEVO: CALCULAR KPIs POR BANDA Y ESCENARIO ---
         $kpisBanda = [];
+
         foreach (ModeloGbr::BANDAS as $banda) {
-            $datos = $porBanda[$banda] ?? ['actual' => [], 'gbr' => []];
-            $kpisBanda[$banda] = (object) [
-                'actual' => Aciertos::resumir($datos['actual']),
-                'gbr' => Aciertos::resumir($datos['gbr']),
+            $erroresActualBanda = $porBanda[$banda]['actual'] ?? [];
+
+            $kpisBanda[$banda] = (object)[
+                'actual' => Aciertos::resumir($erroresActualBanda),
+                'gbr' => (object)[]
             ];
+
+            foreach ($escenariosList as $esc) {
+                $erroresGbrEsc = [];
+
+                foreach ($filas as $fila) {
+                    if ($fila->banda !== $banda) continue;
+
+                    $err = $fila->gbr->escenarios[$esc]->error_min ?? null;
+                    if ($err !== null && abs($err) <= self::TOPE_KPI_MIN) {
+                        $erroresGbrEsc[] = $err;
+                    }
+                }
+
+                $kpisBanda[$banda]->gbr->{$esc} = Aciertos::resumir($erroresGbrEsc);
+            }
         }
+        // ---------------------------------------------------
 
         $deltaMae = null;
         if ($resumenActual->mae_min !== null && $resumenGbr->mae_min !== null) {
@@ -178,7 +207,7 @@ class ComparacionModelos
             'gbr_sin_actual' => count(array_diff_key($porRef, $refsActuales)),
             'desde' => $actual->desde,
             'hasta' => $actual->hasta,
-            'limite' => $limite,
+            'limite' => $limiteActual,
             'tope_kpi_min' => self::TOPE_KPI_MIN,
         ];
     }
@@ -193,8 +222,7 @@ class ComparacionModelos
             'ruta' => $resultado->ruta,
             'ruta_elegida' => $resultado->ruta_elegida,
             'planta' => $resultado->planta_clave,
-            'presenta' => $resultado->presenta,
-            // Al no tener error_min, lo dejamos en null y lo calculamos en el bucle principal
+            'escenarios' => $resultado->escenarios ?? [],
         ];
     }
 }

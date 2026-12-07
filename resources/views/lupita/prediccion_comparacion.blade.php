@@ -7,40 +7,40 @@
         $c = $comparacion;
         $r = $c->resumen;
         $fmtMin = function ($min) {
-            if ($min === null) {
-                return '—';
-            }
+            if ($min === null) return '—';
             $abs = (int) round(abs($min));
             $texto = $abs >= 60
                 ? intdiv($abs, 60) . ' h ' . str_pad((string) ($abs % 60), 2, '0', STR_PAD_LEFT) . ' min'
                 : $abs . ' min';
-
             return ($min < 0 ? '-' : '') . $texto;
         };
         $signo = function ($min) use ($fmtMin) {
-            if ($min === null) {
-                return '—';
-            }
-
+            if ($min === null) return '—';
             return ($min > 0 ? '+' : ($min < 0 ? '-' : '')) . $fmtMin(abs($min));
         };
         $colorError = function ($min) {
-            if ($min === null) {
-                return 'secondary';
-            }
+            if ($min === null) return 'secondary';
             $abs = abs($min);
-
             return $abs <= 60 ? 'success' : ($abs <= 180 ? 'warning text-dark' : ($abs <= 720 ? 'info text-dark' : 'danger'));
         };
         $num = fn ($valor) => $valor === null ? '—' : number_format((float) $valor, 2, ',', '.');
         $pct = fn ($valor) => $valor === null ? '—' : number_format((float) $valor, 1, ',', '.') . '%';
 
-        // NUEVOS COLORES PARA TUS BANDAS
         $coloresBanda = [
             '0_12h' => 'success',
             '12_24h' => 'info text-dark',
             '24_48h' => 'warning text-dark',
             '48h_mas' => 'danger'
+        ];
+
+        $escenariosList = ['perfecta', 'rapido', 'normal', 'consenso', 'base_ajustada', 'tardado'];
+        $etiquetasEscenario = [
+            'perfecta' => 'Perfecta',
+            'rapido' => 'Rápido',
+            'normal' => 'Normal',
+            'consenso' => 'Consenso',
+            'base_ajustada' => 'Base Ajustada',
+            'tardado' => 'Tardado'
         ];
 
         $rango = 'toda la historia';
@@ -73,7 +73,7 @@
 
     <div class="card mb-3">
         <div class="card-body">
-            <form method="GET" action="{{ route('lupita.prediccion.comparacion') }}" class="row g-2 align-items-end">
+            <form method="GET" action="{{ url('/lupita/prediccion/modelo/comparacion') }}" class="row g-2 align-items-end">
                 <div class="col-md-2">
                     <label class="form-label">Desde</label>
                     <input type="date" name="fecha_inicio" class="form-control" value="{{ $filtros['desde'] }}">
@@ -86,18 +86,18 @@
                     <label class="form-label">Placa</label>
                     <input type="text" name="placa" class="form-control" value="{{ $filtros['placa'] }}" maxlength="20">
                 </div>
-                <div class="col-md-2">
+                <div class="col-md-3">
                     <label class="form-label" title="Refs del motor actual que se evalúan (las más recientes)">Refs a evaluar</label>
                     <select name="limite" class="form-select">
-                        @foreach(\App\Http\Controllers\PrediccionController::FILAS_ACIERTOS as $opcion)
+                        <option value="0" @selected((int) $filtros['limite'] === 0)>Todas (hasta 10,000)</option>
+                        @foreach([100, 500, 1000, 2000, 5000, 10000] as $opcion)
                             <option value="{{ $opcion }}" @selected((int) $filtros['limite'] === $opcion)>
-                                {{ $opcion === 0 ? 'Todas (' . \App\Prediccion\Servicio::TOPE_EVALUACION . ')' : $opcion }}
+                                {{ number_format($opcion) }}
                             </option>
                         @endforeach
                     </select>
                 </div>
-                <!-- SE ELIMINÓ EL SELECTOR DE ESCENARIO -->
-                <div class="col-md-2">
+                <div class="col-md-3">
                     <button class="btn btn-primary w-100"><i class="bi bi-arrow-repeat"></i> Comparar</button>
                     <div class="text-muted" style="font-size:.7rem">
                         @if(($calculo_ms ?? 0) > 250)
@@ -105,7 +105,7 @@
                         @else
                             servida de caché (menos de 10 min) ·
                         @endif
-                        <a href="{{ route('lupita.prediccion.comparacion', array_merge(request()->query(), ['refrescar' => 1])) }}">
+                        <a href="{{ url('/lupita/prediccion/modelo/comparacion?' . http_build_query(array_merge(request()->query(), ['refrescar' => 1]))) }}">
                             recalcular
                         </a>
                     </div>
@@ -156,7 +156,7 @@
             <div class="col-lg-4">
                 <div class="card h-100 border-dark">
                     <div class="card-header bg-dark text-white">
-                        <strong>GBR</strong>
+                        <strong>GBR (Normal)</strong>
                     </div>
                     <div class="card-body py-2">
                         <div class="fs-4 fw-bold">
@@ -208,52 +208,61 @@
         </div>
 
         <div class="card mb-3">
-            <div class="card-header"><strong>Comparación por banda</strong></div>
+            <div class="card-header"><strong>Comparación por banda y escenario</strong></div>
             <div class="table-responsive">
                 <table class="table table-sm table-bordered align-middle mb-0">
                     <thead class="table-light">
                     <tr>
-                        <th>Banda</th>
-                        <th class="text-end">n</th>
-                        <th class="text-end">MAE actual</th>
-                        <th class="text-end">MAE GBR</th>
-                        <th class="text-end">Diferencia</th>
-                        <th class="text-end">&plusmn;1h actual</th>
-                        <th class="text-end">&plusmn;1h GBR</th>
-                        <th class="text-end">&plusmn;3h actual</th>
-                        <th class="text-end">&plusmn;3h GBR</th>
+                        <th rowspan="2" class="align-middle">Banda</th>
+                        <th rowspan="2" class="align-middle">Escenario</th>
+                        <th rowspan="2" class="text-end align-middle">n</th>
+                        <th colspan="2" class="text-center border-bottom">MAE</th>
+                        <th class="text-end align-middle" rowspan="2">Diferencia</th>
+                        <th colspan="2" class="text-center border-bottom">&plusmn;3h</th>
+                    </tr>
+                    <tr>
+                        <th class="text-end">Actual</th>
+                        <th class="text-end">GBR</th>
+                        <th class="text-end">Actual</th>
+                        <th class="text-end">GBR</th>
                     </tr>
                     </thead>
                     <tbody>
                     @foreach(\App\Prediccion\ModeloGbr::BANDAS as $banda)
-                        @php
-                            $ka = $c->kpis_banda[$banda]->actual ?? null;
-                            $kg = $c->kpis_banda[$banda]->gbr ?? null;
-                            $delta = ($ka?->mae_min !== null && $kg?->mae_min !== null)
-                                ? (int) $ka->mae_min - (int) $kg->mae_min
-                                : null;
-                        @endphp
-                        <tr>
-                            <td><span class="badge bg-{{ $coloresBanda[$banda] ?? 'secondary' }}">{{ $banda }}</span></td>
-                            <td class="text-end">{{ $ka->n ?? 0 }}</td>
-                            <td class="text-end text-nowrap">{{ $num($ka->mae_min ?? null) }}</td>
-                            <td class="text-end text-nowrap">{{ $num($kg->mae_min ?? null) }}</td>
-                            <td class="text-end text-nowrap">
-                                @if($delta === null)
-                                    —
-                                @elseif($delta > 0)
-                                    <span class="text-success">GBR mejor {{ $num($delta) }}</span>
-                                @elseif($delta < 0)
-                                    <span class="text-danger">actual mejor {{ $num(abs($delta)) }}</span>
-                                @else
-                                    empate
+                        @foreach($escenariosList as $index => $esc)
+                            @php
+                                $ka = $c->kpis_banda[$banda]->actual ?? null;
+                                $kg = $c->kpis_banda[$banda]->gbr->{$esc} ?? null;
+
+                                $delta = ($ka?->mae_min !== null && $kg?->mae_min !== null)
+                                    ? (int) $ka->mae_min - (int) $kg->mae_min
+                                    : null;
+                            @endphp
+                            <tr class="{{ $esc === 'normal' ? 'table-primary' : '' }}">
+                                @if($index === 0)
+                                    <td rowspan="{{ count($escenariosList) }}" class="align-middle">
+                                        <span class="badge bg-{{ $coloresBanda[$banda] ?? 'secondary' }}">{{ $banda }}</span>
+                                    </td>
                                 @endif
-                            </td>
-                            <td class="text-end">{{ $pct($ka->pct_60 ?? null) }}</td>
-                            <td class="text-end">{{ $pct($kg->pct_60 ?? null) }}</td>
-                            <td class="text-end">{{ $pct($ka->pct_180 ?? null) }}</td>
-                            <td class="text-end">{{ $pct($kg->pct_180 ?? null) }}</td>
-                        </tr>
+                                <td>{{ $etiquetasEscenario[$esc] }}</td>
+                                <td class="text-end">{{ $ka->n ?? 0 }}</td>
+                                <td class="text-end text-nowrap">{{ $num($ka->mae_min ?? null) }}</td>
+                                <td class="text-end text-nowrap">{{ $num($kg->mae_min ?? null) }}</td>
+                                <td class="text-end text-nowrap">
+                                    @if($delta === null)
+                                        —
+                                    @elseif($delta > 0)
+                                        <span class="text-success">GBR mejor {{ $num($delta) }}</span>
+                                    @elseif($delta < 0)
+                                        <span class="text-danger">actual mejor {{ $num(abs($delta)) }}</span>
+                                    @else
+                                        empate
+                                    @endif
+                                </td>
+                                <td class="text-end">{{ $pct($ka->pct_180 ?? null) }}</td>
+                                <td class="text-end">{{ $pct($kg->pct_180 ?? null) }}</td>
+                            </tr>
+                        @endforeach
                     @endforeach
                     </tbody>
                 </table>
@@ -286,25 +295,20 @@
                     <tr>
                         <th>Ref<br><span class="fw-normal small">ancla</span></th>
                         <th>Placa</th>
-                        <th>Ancla<br><span class="fw-normal small">hito real</span></th>
-                        <th>Horizonte</th>
-                        <th>Banda</th>
                         <th class="text-success">Real</th>
-                        <th>Motor actual</th>
-                        <th>GBR</th>
-                        <th>Diferencia</th>
-                        <th>Ruta / planta</th>
-                        <th></th>
+                        <th class="text-primary">Motor actual</th>
+                        @foreach($escenariosList as $esc)
+                            <th class="text-center {{ $esc === 'normal' ? 'table-primary' : '' }}">
+                                GBR {{ $etiquetasEscenario[$esc] }}
+                            </th>
+                        @endforeach
+                        <th>Banda</th>
                     </tr>
                     </thead>
                     <tbody>
                     @forelse($filas_tabla as $fila)
                         @php
                             $errorActual = $fila->actual->error_min;
-                            $errorGbr = $fila->gbr->error_min;
-                            $diferencia = ($errorActual !== null && $errorGbr !== null)
-                                ? abs($errorActual) - abs($errorGbr)
-                                : null;
                         @endphp
                         <tr>
                             <td>
@@ -312,51 +316,28 @@
                                 <div class="text-muted" style="font-size:.7rem">&larr; {{ $fila->ancla_ref }}</div>
                             </td>
                             <td class="small">{{ $fila->placa }}</td>
-                            <td class="small text-nowrap">
-                                {{ $fila->ancla?->format('d/m H:i') ?? '—' }}
-                                <div class="text-muted" style="font-size:.7rem">{{ $fila->hito ?? '—' }}</div>
-                            </td>
-                            <td class="small text-nowrap">{{ $fmtMin($fila->horizonte_min) }}</td>
-                            <td>
-                                <span class="badge bg-{{ $coloresBanda[$fila->banda] ?? 'secondary' }}">{{ $fila->banda }}</span>
-                            </td>
                             <td class="small text-success fw-bold text-nowrap">{{ $fila->real->format('d/m/Y H:i') }}</td>
-                            <td class="small text-nowrap">
-                                <div>{{ $fila->actual->presenta?->format('d/m H:i') ?? '—' }}</div>
+                            <td class="small text-center text-nowrap">
+                                <div>{{ $fila->actual->presenta ? $fila->actual->presenta->format('d/m H:i') : '—' }}</div>
                                 <span class="badge bg-{{ $colorError($errorActual) }}">{{ $signo($errorActual) }}</span>
                             </td>
-                            <td class="small text-nowrap">
-                                <div>{{ $fila->gbr->presenta?->format('d/m H:i') ?? '—' }}</div>
-                                <span class="badge bg-{{ $colorError($errorGbr) }}">{{ $signo($errorGbr) }}</span>
-                            </td>
-                            <td class="small text-nowrap">
-                                @if($diferencia === null)
-                                    —
-                                @elseif($diferencia > 0)
-                                    <span class="badge bg-success">GBR mejor {{ $fmtMin($diferencia) }}</span>
-                                @elseif($diferencia < 0)
-                                    <span class="badge bg-danger">actual mejor {{ $fmtMin(abs($diferencia)) }}</span>
-                                @else
-                                    <span class="badge bg-secondary">empate</span>
-                                @endif
-                            </td>
-                            <td class="small">
-                                <code>{{ $fila->ruta_elegida ?? 'global' }}</code>
-                                <div class="text-muted" style="font-size:.7rem">
-                                    ruta {{ $fila->ruta ?? '—' }} · planta {{ $fila->planta ?? '—' }}
-                                </div>
-                            </td>
-                            <td class="small text-nowrap">
-                                <a class="btn btn-sm btn-outline-primary py-0 px-1"
-                                   href="{{ route('lupita.prediccion.modelo', ['ancla' => $fila->ancla_ref, 'ref' => $fila->ref, 'banda' => 'auto']) }}"
-                                   title="Abrir el detalle GBR de esta predicción">
-                                    <i class="bi bi-search"></i>
-                                </a>
+                            @foreach($escenariosList as $esc)
+                                @php
+                                    $escData = $fila->gbr->escenarios[$esc] ?? null;
+                                    $err = $escData ? $escData->error_min : null;
+                                @endphp
+                                <td class="small text-center text-nowrap {{ $esc === 'normal' ? 'table-primary' : '' }}">
+                                    <div>{{ $escData && $escData->presenta ? $escData->presenta->format('d/m H:i') : '—' }}</div>
+                                    <span class="badge bg-{{ $colorError($err) }}">{{ $signo($err) }}</span>
+                                </td>
+                            @endforeach
+                            <td>
+                                <span class="badge bg-{{ $coloresBanda[$fila->banda] ?? 'secondary' }}">{{ $fila->banda }}</span>
                             </td>
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="11" class="text-center text-muted py-3">
+                            <td colspan="{{ 5 + count($escenariosList) }}" class="text-center text-muted py-3">
                                 Sin referencias comparables con estos filtros.
                             </td>
                         </tr>

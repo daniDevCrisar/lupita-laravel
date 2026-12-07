@@ -127,13 +127,10 @@ class PrediccionModeloController extends Controller
             'fecha_inicio' => 'nullable|date',
             'fecha_fin' => 'nullable|date',
             'placa' => 'nullable|string|max:20',
-            'limite' => 'nullable|in:' . implode(',', PrediccionController::FILAS_ACIERTOS),
+            'limite' => 'nullable|in:0,50,100,200,500,1000,2000,5000,10000',
         ]);
 
-        $limite = (int) $request->input('limite', 40);
-        if (!in_array($limite, PrediccionController::FILAS_ACIERTOS, true)) {
-            $limite = 40;
-        }
+        $limite = (int) $request->input('limite', 0);
 
         $filtros = [
             'desde' => $request->input('fecha_inicio'),
@@ -142,7 +139,6 @@ class PrediccionModeloController extends Controller
             'limite' => $limite,
         ];
 
-        // Versión v2 de llave para la comparación
         $llave = 'prediccion:comparacion:v2:' . md5(json_encode($filtros));
 
         if ($request->boolean('refrescar')) {
@@ -153,7 +149,7 @@ class PrediccionModeloController extends Controller
         $comparacion = Cache::remember(
             $llave,
             now()->addMinutes(10),
-            fn () => ComparacionModelos::comparar($filtros)
+            fn () => ComparacionModelos::comparar($filtros) // <-- Aquí llamamos al método correcto
         );
         $calculoMs = (int) round((microtime(true) - $inicio) * 1000);
 
