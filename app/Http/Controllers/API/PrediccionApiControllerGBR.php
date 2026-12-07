@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Database\DBRefsActualizar;
 use App\Http\Controllers\Controller;
 use App\Prediccion\ModeloGbr;
 use Carbon\Carbon;
@@ -44,30 +43,29 @@ class PrediccionApiControllerGBR extends Controller
         if (class_exists('\App\Database\DBPrediccionResultados')) {
             \App\Database\DBPrediccionResultados::guardar($resultado, 'api_gbr');
         }
-
-        return response()->json($this->respuesta_json_completa($resultado));
+        $json = json_encode($this->respuesta_json_completa($resultado), JSON_PRESERVE_ZERO_FRACTION | JSON_PARTIAL_OUTPUT_ON_ERROR);
+        return response($json, 200)->header('Content-Type', 'application/json');
     }
 
     private function respuesta_json_completa(stdClass $r): array
     {
         // 1. Obtener los percentiles (márgenes) desde el modelo PHP
-        // Necesitamos acceso a la clase ModeloLogistica que tiene los percentiles_global
         $modeloLogistica = new \ModeloLogistica(app_path('ModeloGBR/modelo_data.php'));
         $stats = $modeloLogistica->estadisticas($r->banda, $r->ruta_elegida);
 
-        // 2. Calcular las 6 fechas con los márgenes
-        $minNormal = $r->minutos;
+        // 2. Calcular las 6 fechas (usando $this->num para limpiar decimales)
+        $minNormal = $this->num($r->minutos);
+        $minPerfecta = $this->num($stats['p10'] ?? $minNormal);
+        $minRapido = $this->num($stats['p25'] ?? $minNormal);
+        $minTardado = $this->num($stats['p85'] ?? $minNormal);
 
-        $minPerfecta = $stats['p10'] ?? $minNormal;
-        $minRapido = $stats['p25'] ?? $minNormal;
-        $minTardado = $stats['p85'] ?? $minNormal;
+        $sesgo = $this->num(($stats['mean'] ?? 0) - ($stats['p50'] ?? 0));
+        $minBaseAjustada = $this->num($minNormal + $sesgo);
+        $minConsenso = $this->num(($minRapido + $minNormal + $minBaseAjustada) / 3.0);
 
-        // Base ajustada y consenso (con la misma fórmula que usaba el motor viejo)
-        $sesgo = ($stats['mean'] ?? 0) - ($stats['p50'] ?? 0);
-        $minBaseAjustada = $minNormal + $sesgo;
-        $minConsenso = ($minRapido + $minNormal + $minBaseAjustada) / 3.0;
+        // Evitar que la Perfecta sea mayor que la Rápida
+        $minPerfecta = min($minPerfecta, $minRapido);
 
-        // Función helper para sumar minutos al evento ancla
         $sumar = fn($min) => $r->evento->copy()->addSeconds((int) round($min * 60));
 
         $fechaPerfecta = $sumar($minPerfecta);
@@ -77,96 +75,58 @@ class PrediccionApiControllerGBR extends Controller
         $fechaConsenso = $sumar($minConsenso);
         $fechaTardado = $sumar($minTardado);
 
-        // 3. Construir el array de "presentaciones" (el que espera el frontend)
+        // 3. Construir "presentaciones" con los números ya limpios
         $presentaciones = [
             [
-                'clave' => 'rapido',
-                'etiqueta' => 'Rápido',
-                'descripcion' => 'si vuelve como sus mejores viajes',
-                'fecha' => $fechaRapido->format('Y-m-d H:i:s'),
-                'desde_ahora' => $this->formatDuracion($minRapido),
-                'delta_normal_min' => $minRapido - $minNormal,
-                'construccion' => 'p25 histórico de la ruta'
+                'clave' => 'perfecta', 'etiqueta' => 'Perfecta', 'descripcion' => 'si el viaje sale perfecto',
+                'fecha' => $fechaPerfecta->format('Y-m-d H:i:s'), 'desde_ahora' => $this->formatDuracion($minPerfecta),
+                'delta_normal_min' => $this->num($minPerfecta - $minNormal), 'construccion' => 'p10 histórico de la ruta'
             ],
             [
-                'clave' => 'consenso',
-                'etiqueta' => 'Consenso',
-                'descripcion' => 'el promedio de la rápida, la normal y la base ajustada',
-                'fecha' => $fechaConsenso->format('Y-m-d H:i:s'),
-                'desde_ahora' => $this->formatDuracion($minConsenso),
-                'delta_normal_min' => $minConsenso - $minNormal,
-                'construccion' => 'promedio de las 3 fechas'
+                'clave' => 'rapido', 'etiqueta' => 'Rápido', 'descripcion' => 'si vuelve como sus mejores viajes',
+                'fecha' => $fechaRapido->format('Y-m-d H:i:s'), 'desde_ahora' => $this->formatDuracion($minRapido),
+                'delta_normal_min' => $this->num($minRapido - $minNormal), 'construccion' => 'p25 histórico de la ruta'
             ],
             [
-                'clave' => 'normal',
-                'etiqueta' => 'Normal',
-                'descripcion' => 'la estimación central del modelo GBR',
-                'fecha' => $fechaNormal->format('Y-m-d H:i:s'),
-                'desde_ahora' => $this->formatDuracion($minNormal),
-                'delta_normal_min' => 0,
-                'construccion' => 'modelo entrenado'
+                'clave' => 'normal', 'etiqueta' => 'Normal', 'descripcion' => 'la estimación central del modelo GBR',
+                'fecha' => $fechaNormal->format('Y-m-d H:i:s'), 'desde_ahora' => $this->formatDuracion($minNormal),
+                'delta_normal_min' => 0, 'construccion' => 'modelo entrenado'
             ],
             [
-                'clave' => 'probable',
-                'etiqueta' => 'Base ajustada',
-                'descripcion' => 'la hora publicada corregida con el sesgo',
-                'fecha' => $fechaBaseAjustada->format('Y-m-d H:i:s'),
-                'desde_ahora' => $this->formatDuracion($minBaseAjustada),
-                'delta_normal_min' => $sesgo,
-                'construccion' => 'normal + sesgo'
+                'clave' => 'probable', 'etiqueta' => 'Base ajustada', 'descripcion' => 'la hora publicada corregida con el sesgo',
+                'fecha' => $fechaBaseAjustada->format('Y-m-d H:i:s'), 'desde_ahora' => $this->formatDuracion($minBaseAjustada),
+                'delta_normal_min' => $sesgo, 'construccion' => 'normal + sesgo'
             ],
             [
-                'clave' => 'tardado',
-                'etiqueta' => 'Tardado',
-                'descripcion' => 'si se le cruza un descanso largo o una cola',
-                'fecha' => $fechaTardado->format('Y-m-d H:i:s'),
-                'desde_ahora' => $this->formatDuracion($minTardado),
-                'delta_normal_min' => $minTardado - $minNormal,
-                'construccion' => 'p85 histórico de la ruta'
+                'clave' => 'consenso', 'etiqueta' => 'Consenso', 'descripcion' => 'el promedio de la rápida, la normal y la base ajustada',
+                'fecha' => $fechaConsenso->format('Y-m-d H:i:s'), 'desde_ahora' => $this->formatDuracion($minConsenso),
+                'delta_normal_min' => $this->num($minConsenso - $minNormal), 'construccion' => 'promedio de las 3 fechas'
             ],
             [
-                'clave' => 'perfecta',
-                'etiqueta' => 'Perfecta',
-                'descripcion' => 'si el viaje sale perfecto',
-                'fecha' => $fechaPerfecta->format('Y-m-d H:i:s'),
-                'desde_ahora' => $this->formatDuracion($minPerfecta),
-                'delta_normal_min' => $minPerfecta - $minNormal,
-                'construccion' => 'p10 histórico de la ruta'
+                'clave' => 'tardado', 'etiqueta' => 'Tardado', 'descripcion' => 'si se le cruza un descanso largo o una cola',
+                'fecha' => $fechaTardado->format('Y-m-d H:i:s'), 'desde_ahora' => $this->formatDuracion($minTardado),
+                'delta_normal_min' => $this->num($minTardado - $minNormal), 'construccion' => 'p85 histórico de la ruta'
             ]
         ];
 
-        // 4. Construir la línea de tiempo (pasos)
+        // 4. Construir "pasos" (limpios)
         $pasos = [];
-
         $pasos[] = [
-            'concepto' => 'ancla',
-            'titulo' => 'Punto de partida',
+            'concepto' => 'ancla', 'titulo' => 'Punto de partida',
             'detalle' => 'Viaje ' . $r->ancla->ref . ' · ' . str_replace('_', ' ', $r->hito),
-            'fecha' => $r->evento->format('Y-m-d H:i:s'),
-            'min' => 0,
-            'duracion' => '0:00',
-            'acumulado_min' => 0
+            'fecha' => $r->evento->format('Y-m-d H:i:s'), 'min' => 0, 'duracion' => '0:00', 'acumulado_min' => 0
         ];
-
-        // Agregamos el tiempo de traslado (usando el total del modelo)
         $pasos[] = [
-            'concepto' => 'traslado',
-            'titulo' => 'Tiempo de viaje estimado',
+            'concepto' => 'traslado', 'titulo' => 'Tiempo de viaje estimado',
             'detalle' => 'Calculado por el modelo GBR basado en la ruta ' . $r->ruta,
-            'fecha' => $fechaNormal->format('Y-m-d H:i:s'),
-            'min' => $minNormal,
-            'duracion' => $this->formatDuracion($minNormal),
-            'acumulado_min' => $minNormal
+            'fecha' => $fechaNormal->format('Y-m-d H:i:s'), 'min' => $minNormal,
+            'duracion' => $this->formatDuracion($minNormal), 'acumulado_min' => $minNormal
         ];
-
         $pasos[] = [
-            'concepto' => 'presenta',
-            'titulo' => 'Se presenta en destino',
+            'concepto' => 'presenta', 'titulo' => 'Se presenta en destino',
             'detalle' => 'Llegada estimada',
-            'fecha' => $fechaNormal->format('Y-m-d H:i:s'),
-            'min' => $minNormal,
-            'duracion' => $this->formatDuracion($minNormal),
-            'acumulado_min' => $minNormal
+            'fecha' => $fechaNormal->format('Y-m-d H:i:s'), 'min' => $minNormal,
+            'duracion' => $this->formatDuracion($minNormal), 'acumulado_min' => $minNormal
         ];
 
         // 5. Armar el JSON final
@@ -179,38 +139,39 @@ class PrediccionApiControllerGBR extends Controller
             'ruta_nombre' => $r->ruta,
             'planta_carga' => $r->planta_clave,
             'planta_carga_nombre' => $r->planta_clave,
-
             'presenta' => $fechaNormal->format('Y-m-d H:i:s'),
             'presenta_rapido' => $fechaRapido->format('Y-m-d H:i:s'),
             'presenta_tardado' => $fechaTardado->format('Y-m-d H:i:s'),
             'presenta_perfecta' => $fechaPerfecta->format('Y-m-d H:i:s'),
             'presenta_probable' => $fechaBaseAjustada->format('Y-m-d H:i:s'),
             'presenta_consenso' => $fechaConsenso->format('Y-m-d H:i:s'),
-
+            'sesgo' => [
+                'clase' => 'gbr',
+                'min' => $sesgo,
+                'aplicado' => $sesgo != 0,
+            ],
             'presentaciones' => $presentaciones,
-
-            'inicio_carga' => $fechaNormal->format('Y-m-d H:i:s'), // o sumarle espera si la tienes
+            'inicio_carga' => $fechaNormal->format('Y-m-d H:i:s'),
             'espera_min' => 0,
             'espera_hhmm' => '0:00',
             'duracion_total_hhmm' => $this->formatDuracion($minNormal),
-
             'ventana' => [
                 'desde' => $fechaRapido->format('Y-m-d H:i:s'),
                 'hasta' => $fechaTardado->format('Y-m-d H:i:s'),
+                'fuente' => 'percentiles_gbr',
+                'cobertura' => 70,
             ],
-
             'evidencia' => 'medido',
             'confianza' => 85,
             'confianza_motivo' => 'Modelo GBR',
             'ya_presento' => $r->real !== null,
             'atrasado' => false,
-
+            'presenta_crudo' => null,
             'estado' => [
                 'clave' => 'en_ruta',
                 'etiqueta' => 'En Ruta',
                 'motivo' => 'Modelo GBR'
             ],
-
             'ancla' => [
                 'ref' => $r->ancla->ref ?? '',
                 'hito' => $r->hito,
@@ -218,13 +179,14 @@ class PrediccionApiControllerGBR extends Controller
                 'edad_min' => $r->edad_min,
                 'cerrada' => false,
             ],
-
             'pasos' => $pasos,
-
+            'factor_dia' => null,
+            'planta_cola' => null,
+            'geoapify' => (object) ['usado' => false],
+            'ubicacion' => null,
             'desglose' => [
                 ['concepto' => 'traslado', 'min' => $minNormal, 'fuente' => 'modelo_gbr']
             ],
-
             'supuestos' => ['Modelo entrenado con datos de rutas y plantas.'],
             'advertencias' => [],
             'historia' => null,
@@ -239,5 +201,10 @@ class PrediccionApiControllerGBR extends Controller
         $h = intdiv($abs, 60);
         $m = $abs % 60;
         return ($minutos < 0 ? '-' : '') . "$h:" . str_pad((string)$m, 2, '0', STR_PAD_LEFT);
+    }
+    private function num($valor) {
+        if ($valor === null) return null;
+        // Redondea al entero más cercano y lo devuelve como entero
+        return (int) round((float)$valor);
     }
 }

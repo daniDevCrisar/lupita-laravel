@@ -43,6 +43,7 @@ use App\Http\Controllers\Ubicaciones\RutasUbigeoController;
 use App\Http\Controllers\Ubicaciones\TitulosController;
 use App\Livewire\LogConductores\Bandeja as LogConductoresBandeja;
 use App\Livewire\LogConductores\Padre as LogConductoresPadre;
+use App\Http\Controllers\Api\PrediccionApiControllerGBR;
 
 
 
@@ -530,6 +531,10 @@ Route::prefix('api')->group(function () {
     Route::get('/prediccion/presenta', [PrediccionApiController::class, 'presenta_por_get'])->name('api.prediccion.presenta');
     Route::post('/prediccion/presenta', [PrediccionApiController::class, 'presenta_por_post'])->name('api.prediccion.presenta.post');
     Route::get('/prediccion/aciertos', [PrediccionApiController::class, 'aciertos'])->name('api.prediccion.aciertos');
+
+    //--- Prediccion GBR (pública, solo JSON) ---
+    Route::get('/prediccion/gbr/presenta', [PrediccionApiControllerGBR::class, 'presenta_por_get'])->name('api.prediccion.gbr.presenta');
+    Route::post('/prediccion/gbr/presenta', [PrediccionApiControllerGBR::class, 'presenta_por_post'])->name('api.prediccion.gbr.presenta.post');
 });
 
 Route::get('/llamadas', [LlamadasController::class, 'calls_lista_llamadas']);
@@ -565,6 +570,10 @@ Route::get('/livewire/discover', function() {
         \Illuminate\Support\Facades\Artisan::call('config:clear');
         \Illuminate\Support\Facades\Artisan::call('route:clear');
         \Illuminate\Support\Facades\Artisan::call('optimize:clear');
+        Route::get('/composer-dump', function () {
+            $output = shell_exec('cd ' . base_path() . ' && composer dump-autoload 2>&1');
+            return '<pre>' . $output . '</pre>';
+        });
 
         // 🔑 Refrescar caché de permisos/roles de Spatie (spatie.permission.cache)
         // Se hace por dos vías: el comando oficial (si existe) y el olvido directo,
@@ -613,4 +622,49 @@ Route::get('/error', function () {
     $errorLines = array_slice($lines, $startIndex);
 
     return response('<pre>' . e(implode('', $errorLines)) . '</pre>');
+});
+
+
+Route::get('/verificar', function () {
+    $directorio = app_path('Http/Controllers/Api');
+    $resultados = [];
+
+    // Verificar si el directorio existe
+    if (!is_dir($directorio)) {
+        return response()->json([
+            'error' => 'La carpeta Api no existe en la ruta esperada: ' . $directorio
+        ], 404);
+    }
+
+    // Escanear todos los archivos .php en la carpeta
+    $archivos = glob($directorio . '/*.php');
+    sort($archivos);
+
+    foreach ($archivos as $archivoRuta) {
+        $nombreArchivo = basename($archivoRuta, '.php');
+
+        // Construir el nombre de la clase asumiendo el namespace correcto
+        $claseEsperada = 'App\\Http\\Controllers\\Api\\' . $nombreArchivo;
+
+        // Verificar si la clase existe (esto usa el autoload de Composer)
+        $claseExiste = class_exists($claseEsperada);
+
+        // Leer el namespace real dentro del archivo
+        $contenido = file_get_contents($archivoRuta);
+        preg_match('/namespace\s+([^;]+);/', $contenido, $matches);
+        $namespaceReal = $matches[1] ?? 'No encontrado';
+
+        $resultados[] = [
+            'archivo' => $nombreArchivo . '.php',
+            'namespace_dentro_del_archivo' => $namespaceReal,
+            'clase_esperada_por_laravel' => $claseEsperada,
+            'clase_cargada_exitosamente' => $claseExiste ? '✅ SÍ' : '❌ NO (Problema de Autoload)',
+        ];
+    }
+
+    return response()->json([
+        'directorio_evaluado' => $directorio,
+        'total_archivos' => count($archivos),
+        'detalle' => $resultados
+    ]);
 });

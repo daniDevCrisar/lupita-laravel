@@ -370,14 +370,31 @@ class ModeloGbr
             'dia_semana_evento' => (int) $evento->format('N') - 1,
         ];
 
-        // 5. NUEVA LÓGICA: CALCULAR EL TIEMPO DE RUTA AJUSTADO PARA EL MODELO
-        // El modelo nuevo espera "ruta_tiempo_final". Lo calculamos igual que en Python.
+        // --- LÓGICA DE TRASLADO CON UBIGEOS ---
 
-        // Necesitamos el indice_rutas y el indice_horario (asumimos que el modelo los expone o los calculamos)
-        // Para simplificar en PHP, lo ideal es que la clase ModeloLogistica tenga un método para esto.
-        // Si no lo tiene, usamos un fallback temporal:
+        $rutaPrev = self::textoCat($ancla->ruta_id ?? null, 'SIN_RUTA');
+        [$_, $destinoPrev] = self::extraerOrigenDestino($rutaPrev);
+        [$origenCurr, $_] = self::extraerOrigenDestino($rutaCurr);
 
-        $features['ruta_tiempo_final'] = self::calcularTiempoRuta($rutaCurr, $evento, $modelo);
+        $ubigeoDestino = self::obtenerUbigeo($destinoPrev);
+        $ubigeoOrigen = self::obtenerUbigeo($origenCurr);
+
+        $mismoUbigeo = false;
+        if ($ubigeoDestino && $ubigeoOrigen) {
+            $mismoUbigeo = ($ubigeoDestino === $ubigeoOrigen);
+        } else {
+            $mismoUbigeo = ($destinoPrev && $origenCurr && $destinoPrev === $origenCurr);
+        }
+
+        if ($mismoUbigeo) {
+            // Si es el mismo ubigeo, forzamos 15 minutos.
+            $features['ruta_tiempo_final'] = 15.0;
+            \Log::info("GBR: Mismo ubigeo detectado ({$destinoPrev} -> {$origenCurr}). Forzando ruta_tiempo_final = 15.0");
+        } else {
+            // Si es diferente, calculamos el viaje normal.
+            $features['ruta_tiempo_final'] = self::calcularTiempoRuta($rutaCurr, $evento, $modelo);
+            \Log::info("GBR: Diferente ubigeo ({$destinoPrev} -> {$origenCurr}). Tiempo calculado = {$features['ruta_tiempo_final']}");
+        }
 
         $plantaFeatures = $modelo->featuresPlanta($rutaCurr);
         foreach (self::FEATURES_PLANTA as $clave) {
@@ -386,6 +403,16 @@ class ModeloGbr
         }
 
         return $features;
+    }
+
+    private static function obtenerUbigeo(?string $plantaId): ?string
+    {
+        if (!$plantaId) return null;
+        $plantaId = strtoupper(trim($plantaId));
+
+        // Asume que tu tabla se llama 'locales' y el id es 'LOC_...'
+        $local = DB::table('locales')->where('id', $plantaId)->first();
+        return $local ? $local->distrito_ubigeo : null;
     }
 
     /**
