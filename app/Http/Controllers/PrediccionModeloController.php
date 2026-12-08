@@ -128,6 +128,8 @@ class PrediccionModeloController extends Controller
             'fecha_fin' => 'nullable|date',
             'placa' => 'nullable|string|max:20',
             'limite' => 'nullable|in:0,50,100,200,500,1000,2000,5000,10000',
+            'solo_mismo_ubigeo' => 'nullable|boolean',
+            'hito' => 'nullable|string|in:inicio_descargue,fin_descargue,inicio_ruta,fin_de_carga,presenta_para_carga',
         ]);
 
         $limite = (int) $request->input('limite', 0);
@@ -137,6 +139,8 @@ class PrediccionModeloController extends Controller
             'hasta' => $request->input('fecha_fin'),
             'placa' => trim((string) $request->input('placa', '')),
             'limite' => $limite,
+            'hito' => $request->input('hito'), // <-- NUEVO
+            'solo_mismo_ubigeo' => $request->boolean('solo_mismo_ubigeo'), // <-- NUEVO
         ];
 
         $llave = 'prediccion:comparacion:v2:' . md5(json_encode($filtros));

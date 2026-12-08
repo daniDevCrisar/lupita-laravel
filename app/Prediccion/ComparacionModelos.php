@@ -4,6 +4,7 @@ namespace App\Prediccion;
 
 use stdClass;
 use App\Http\Controllers\PrediccionController;
+use App\Database\DBPrediccion;
 
 class ComparacionModelos
 {
@@ -27,16 +28,21 @@ class ComparacionModelos
             'placa' => trim((string) ($filtros['placa'] ?? '')),
         ];
 
-        // 1. Correr el motor actual
+        // NUEVO: extraemos el hito forzado
+        $hitoForzado = $filtros['hito'] ?? null;
+
+        // 1. Correr el motor actual (Le pasamos el hito si tu clase Servicio lo soporta)
         $actual = Servicio::backtest($comunes + [
                 'limite' => $limiteActual,
                 'horizonte_max_h' => 0,
+                'hito' => $hitoForzado, // <-- NUEVO
             ]);
 
-        // 2. Correr el nuevo modelo GBR (trae todas para cruzar)
+        // 2. Correr el nuevo modelo GBR (Le pasamos el hito)
         $gbr = ModeloGbr::backtest($comunes + [
                 'limite' => 10000,
                 'banda' => 'auto',
+                'hito' => $hitoForzado, // <-- NUEVO
             ]);
 
         $porRef = [];
@@ -55,10 +61,40 @@ class ComparacionModelos
         $filas = [];
         $sinGbr = 0;
         $escenariosList = ['perfecta', 'rapido', 'normal', 'consenso', 'base_ajustada', 'tardado'];
+        // NUEVO: Leer el filtro de la vista
+        $soloMismoUbigeo = $filtros['solo_mismo_ubigeo'] ?? false;
+
 
         foreach ($actual->filas as $filaActual) {
             $ref = (string) ($filaActual->ref ?? '');
             $anclaRef = (string) ($filaActual->ancla_ref ?? '');
+
+            // --- PEGAR AQUÍ EL FILTRO ---
+            if ($soloMismoUbigeo) {
+                // Buscamos las rutas en la base de datos (porque el backtest viejo no las trae)
+                $anclaData = \App\Database\DBPrediccion::ref($anclaRef);
+                $actualData = \App\Database\DBPrediccion::ref($ref);
+
+                $rutaAncla = $anclaData->ruta_id ?? '';
+                $rutaActual = $actualData->ruta_id ?? '';
+
+                // Extraemos el destino del ancla y el origen de la nueva ruta
+                $partesAncla = explode('-', str_replace('RUT_', '', $rutaAncla));
+                $destinoAncla = $partesAncla[1] ?? '';
+
+                $partesActual = explode('-', str_replace('RUT_', '', $rutaActual));
+                $origenActual = $partesActual[0] ?? '';
+
+                // Si no coinciden, saltamos esta fila
+                if ($destinoAncla === '' || $origenActual === '' || $destinoAncla !== $origenActual) {
+                    continue;
+                }
+            }
+            // -----------------------------
+
+            // A partir de aquí, sigue el código normal que ya tenías:
+
+
             $filaGbr = $porRef[$ref] ?? null;
 
             // Si el GBR no tiene esta ref o usó otra ancla, la recalculamos 1 a 1

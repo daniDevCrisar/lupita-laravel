@@ -97,6 +97,26 @@
                         @endforeach
                     </select>
                 </div>
+                <div class="col-md-2">
+                    <label class="form-label" title="Forzar un hito específico para ambos motores">Hito del Ancla</label>
+                    <select name="hito" class="form-select">
+                        <option value="">Automático (por motor)</option>
+                        <option value="inicio_descargue" @selected(($filtros['hito'] ?? '') === 'inicio_descargue')>Inicio Descargue</option>
+                        <option value="fin_descargue" @selected(($filtros['hito'] ?? '') === 'fin_descargue')>Fin Descargue</option>
+                        <option value="inicio_ruta" @selected(($filtros['hito'] ?? '') === 'inicio_ruta')>Inicio Ruta</option>
+                        <option value="fin_de_carga" @selected(($filtros['hito'] ?? '') === 'fin_de_carga')>Fin de Carga</option>
+                        <option value="presenta_para_carga" @selected(($filtros['hito'] ?? '') === 'presenta_para_carga')>Presenta para Carga</option>
+                    </select>
+                </div>
+                <div class="col-md-2">
+                    <div class="form-check mt-4">
+                        <input class="form-check-input" type="checkbox" name="solo_mismo_ubigeo" value="1"
+                               id="solo_mismo_ubigeo" @checked($filtros['solo_mismo_ubigeo'] ?? false)>
+                        <label class="form-check-label small" for="solo_mismo_ubigeo">
+                            Solo mismo ubigeo (Ancla -> Origen)
+                        </label>
+                    </div>
+                </div>
                 <div class="col-md-3">
                     <button class="btn btn-primary w-100"><i class="bi bi-arrow-repeat"></i> Comparar</button>
                     <div class="text-muted" style="font-size:.7rem">
