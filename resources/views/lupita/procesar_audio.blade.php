@@ -415,6 +415,23 @@
             }
         }
 
+        function etiquetaEstado(id,estado){
+            try{
+                if (!vapi_id) return false;
+                const btn = document.getElementById(id);
+                if (!btn) return false;
+
+                if (estado)
+                    btn.classList.add("bg-activo", "bg-primary");
+                else
+                    btn.classList.remove("bg-activo", "bg-primary");
+
+                modifico = true;
+            }catch(e){
+                console.error(e);
+            }
+        }
+
         function checkedRadio_exito(exito,error_origen){
             rdo_error_origen.forEach(r => {
                 r.checked = false;
@@ -793,6 +810,7 @@
                 if (teclas_capturadas.includes('bu')){
                     etiquetaClick('e_buzon_de_voz');
                     txt_audio.value= 'BUZON';
+                    etiquetaEstado('e_conductor_contesta_pero_no_habla',false);
                     tecla='';
                 }
                 else if (teclas_capturadas.includes('no ha')){
