@@ -54,7 +54,8 @@ class ModeloGbr
     public static function predecir(
         string $refAncla,
         string $refObjetivo,
-        ?string $banda = null
+        ?string $banda = null,
+        bool $soloRutaCompilada = false
     ): stdClass {
         $salida = self::salidaVacia();
 
@@ -70,7 +71,7 @@ class ModeloGbr
         $objetivo = DBPrediccion::ref($refObjetivo);
         if ($objetivo === null) { $salida->error = "La referencia a predecir {$refObjetivo} no existe."; return $salida; }
 
-        $resultado = self::predecirEscenarios($ancla, $objetivo, $banda);
+        $resultado = self::predecirEscenarios($ancla, $objetivo, $banda, $soloRutaCompilada);
         if (!$resultado->ok) { $salida->error = $resultado->error; return $salida; }
 
         $salida->ok = true;
@@ -82,6 +83,7 @@ class ModeloGbr
         $salida->banda = $resultado->banda;
         $salida->banda_auto = $resultado->banda_auto;
         $salida->ruta = $resultado->ruta;
+        $salida->ruta_objetivo = $resultado->ruta_objetivo;
         $salida->ruta_elegida = $resultado->ruta_elegida;
         $salida->candidatos = $resultado->candidatos;
         $salida->planta_clave = $resultado->planta_clave;
@@ -104,13 +106,14 @@ class ModeloGbr
     public static function predecirEscenarios(
         stdClass $ancla,
         stdClass $objetivo,
-        ?string $bandaForzada = null
+        ?string $bandaForzada = null,
+        bool $soloRutaCompilada = false
     ): stdClass {
         $salida = (object) [
             'ok' => false, 'error' => null, 'ancla' => $ancla, 'objetivo' => $objetivo,
             'hito' => null, 'evento' => null, 'horizonte_min' => null,
             'banda' => null, 'banda_auto' => null, 'banda_forzada' => self::bandaValida($bandaForzada),
-            'ruta' => null, 'ruta_elegida' => null, 'candidatos' => [], 'planta_clave' => null,
+            'ruta' => null, 'ruta_objetivo' => null, 'ruta_elegida' => null, 'candidatos' => [], 'planta_clave' => null,
             'fecha_objetivo_referencia' => null, 'features' => [],
             'minutos' => null, 'presenta' => null, 'real' => null,
         ];
@@ -149,8 +152,22 @@ class ModeloGbr
 
         $rutaPrev = self::textoCat($ancla->ruta_id ?? null, 'SIN_RUTA');
         $rutaCurr = self::textoCat($objetivo->ruta_id ?? null, 'SIN_RUTA');
-        $candidatos = self::rutasCandidatas($rutaPrev, $rutaCurr);
+
+        // El camino que importa para la PRESENTACION no es la ruta del viaje
+        // nuevo, sino el regreso desde donde quedó el viaje ancla hasta la
+        // planta donde debe cargar la ref objetivo.
+        $rutaRetorno = self::rutaRetorno($ancla, $objetivo, $rutaPrev, $rutaCurr);
+        $candidatos = $rutaRetorno !== null ? [$rutaRetorno] : [];
         $plantaClave = self::plantaClave($rutaCurr) ?? 'SIN_PLANTA';
+
+        if ($soloRutaCompilada && $rutaRetorno !== null && !$modelo->tieneRuta($banda, $rutaRetorno)) {
+            $salida->error = "La ruta de retorno {$rutaRetorno} no está compilada en la banda {$banda}; no se estima tiempo.";
+            $salida->ruta = $rutaRetorno;
+            $salida->ruta_objetivo = $rutaCurr;
+            $salida->candidatos = $candidatos;
+            $salida->planta_clave = $plantaClave;
+            return $salida;
+        }
 
         $rutaElegida = null;
         foreach ($candidatos as $candidato) {
@@ -178,7 +195,8 @@ class ModeloGbr
         $salida->horizonte_min = (int) round($horizonte);
         $salida->banda = $banda;
         $salida->banda_auto = $bandaAuto;
-        $salida->ruta = $rutaCurr;
+        $salida->ruta = $rutaRetorno ?? $rutaCurr;
+        $salida->ruta_objetivo = $rutaCurr;
         $salida->ruta_elegida = $rutaElegida;
         $salida->candidatos = $candidatos;
         $salida->planta_clave = $plantaClave;
@@ -440,6 +458,34 @@ class ModeloGbr
         return $ajustado * 0.75;
     }
 
+    private static function rutaRetorno(stdClass $ancla, stdClass $objetivo, string $rutaPrev, string $rutaCurr): ?string
+    {
+        [$origenPrev, $destinoPrev] = self::extraerOrigenDestino($rutaPrev);
+        [$origenCurr, $destinoCurr] = self::extraerOrigenDestino($rutaCurr);
+
+        $desde = self::plantaDesde($ancla->destino_id ?? null) ?? $destinoPrev;
+        $hasta = self::plantaDesde($objetivo->origen_id ?? null) ?? $origenCurr;
+
+        if ($desde === null || $hasta === null || $desde === $hasta) {
+            return null;
+        }
+
+        return 'RUT_' . $desde . '-' . $hasta;
+    }
+
+    private static function plantaDesde($valor): ?string
+    {
+        $texto = strtoupper(trim((string) $valor));
+        if ($texto === '' || in_array($texto, ['NONE', 'NAN', 'N/A', '<NA>', 'SIN_PLANTA'], true)) {
+            return null;
+        }
+
+        self::modelo();
+        $clave = \ModeloLogistica::normalizarClave($texto);
+
+        return $clave !== '' ? $clave : null;
+    }
+
     private static function rutasCandidatas(string $rutaPrev, string $rutaCurr): array
     {
         [$_, $destinoPrev] = self::extraerOrigenDestino($rutaPrev);
@@ -537,7 +583,7 @@ class ModeloGbr
         return (object) [
             'ok' => false, 'error' => null, 'ancla' => null, 'objetivo' => null,
             'hito' => null, 'evento' => null, 'edad_min' => null, 'banda' => null, 'banda_auto' => null,
-            'ruta' => null, 'ruta_elegida' => null, 'candidatos' => [], 'planta_clave' => null,
+            'ruta' => null, 'ruta_objetivo' => null, 'ruta_elegida' => null, 'candidatos' => [], 'planta_clave' => null,
             'fecha_objetivo_referencia' => null, 'features' => [], 'minutos' => null, 'presenta' => null,
             'real' => null, 'error_min' => null,
         ];

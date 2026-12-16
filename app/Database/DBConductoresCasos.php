@@ -42,10 +42,14 @@ class DBConductoresCasos
     ];
 
     public const RESULTADOS = [
+        '' => 'Sin definir',
         'MEJORO' => 'Mejoro',
         'IGUAL' => 'Igual',
         'EMPEORO' => 'Empeoro',
         'SIN_DATO' => 'Sin dato',
+        'NUMERO_EQUIVOCADO' => 'Numero equivocado',
+        'NO_COOPERA' => 'No coopera',
+        'NUNCA_RESPONDE' => 'Nunca responde',
     ];
 
     public const MOTIVOS = [
@@ -57,6 +61,45 @@ class DBConductoresCasos
         'OTRA_PERSONA' => 'Contesta otra persona',
         'CONDUCTA' => 'Conducta inapropiada',
     ];
+
+    public static function resultadosMasUsados(int $limite = 20): array
+    {
+        return DB::select(
+            'SELECT resultado, COUNT(*) AS total
+             FROM log_conductores
+             WHERE resultado IS NOT NULL AND TRIM(resultado) <> \'\'
+             GROUP BY resultado
+             ORDER BY total DESC, resultado ASC
+             LIMIT ?',
+            [$limite]
+        );
+    }
+
+    public static function resultadosSugeridos(int $limite = 20): array
+    {
+        $vistos = [];
+        $sugeridos = [];
+
+        foreach (self::resultadosMasUsados($limite) as $item) {
+            $valor = trim((string) $item->resultado);
+            if ($valor === '' || isset($vistos[$valor])) {
+                continue;
+            }
+            $vistos[$valor] = true;
+            $sugeridos[] = (object) ['resultado' => $valor, 'total' => (int) $item->total];
+        }
+
+        foreach (array_keys(self::RESULTADOS) as $valor) {
+            $valor = trim((string) $valor);
+            if ($valor === '' || isset($vistos[$valor])) {
+                continue;
+            }
+            $vistos[$valor] = true;
+            $sugeridos[] = (object) ['resultado' => $valor, 'total' => 0];
+        }
+
+        return $sugeridos;
+    }
 
     public static $filtro;
 
@@ -339,6 +382,66 @@ class DBConductoresCasos
         return self::normalizar($fila);
     }
 
+    public static function mensajesContestados(int $conductor_id, ?string $desde, ?string $hasta, int $limite = 6): array
+    {
+        $sql = 'SELECT vapi_id, created_at, ref, telefono, analisis_audio, analisis_transcripcion, ia_result_comments_text
+                FROM llamadas
+                WHERE conductor_id = ? AND error_origen = 0 AND entro_llamada = 1
+                  AND buzon_de_voz = 0 AND conductor_contesta_pero_no_habla = 0
+                  AND EXISTS (
+                      SELECT 1 FROM mensajes m
+                      WHERE m.vapi_id = llamadas.vapi_id AND m.tipo = \'USER\'
+                  )';
+        $params = [$conductor_id];
+
+        if ($desde) {
+            $sql .= ' AND created_at >= ?';
+            $params[] = $desde . ' 00:00:00';
+        }
+        if ($hasta) {
+            $sql .= ' AND created_at <= ?';
+            $params[] = $hasta . ' 23:59:59';
+        }
+
+        $sql .= ' ORDER BY created_at DESC LIMIT ?';
+        $params[] = $limite;
+
+        $llamadas = DB::select($sql, $params);
+        if (!$llamadas) {
+            return [];
+        }
+
+        $ids = array_values(array_unique(array_map(fn($l) => (string) $l->vapi_id, $llamadas)));
+        $marcadores = implode(',', array_fill(0, count($ids), '?'));
+        $orden = implode(',', array_fill(0, count($ids), '?'));
+        $turnos = DB::select(
+            "SELECT vapi_id, orden, tipo, mensaje
+             FROM mensajes
+             WHERE vapi_id IN ($marcadores)
+             ORDER BY FIELD(vapi_id, $orden), orden ASC",
+            array_merge($ids, $ids)
+        );
+
+        $porLlamada = [];
+        foreach ($turnos as $turno) {
+            $porLlamada[(string) $turno->vapi_id][] = $turno;
+        }
+
+        return array_map(function ($llamada) use ($porLlamada) {
+            return [
+                'llamada' => $llamada,
+                'mensajes' => $porLlamada[(string) $llamada->vapi_id] ?? [],
+            ];
+        }, $llamadas);
+    }
+
+    public static function ultima_llamada(int $conductor_id): ?string
+    {
+        $fecha = DB::table('llamadas')->where('conductor_id', $conductor_id)->max('created_at');
+
+        return $fecha ? (string) $fecha : null;
+    }
+
     // ------------------------------------------------------------------
     // Formulario del caso
     // ------------------------------------------------------------------
@@ -373,6 +476,7 @@ class DBConductoresCasos
             'id_log_conductor' => null,
             'id_conductor' => $conductor_id,
             'conductor' => $conductor->nombres ?? ('#' . $conductor_id),
+            'ultima_llamada' => self::ultima_llamada($conductor_id),
             'trt_id' => $trt->id ?? 0,
             'trt' => $trt->nombres ?? 'SIN TRT',
             'fecha_inicio' => $desde,
@@ -386,10 +490,11 @@ class DBConductoresCasos
             'analisis' => self::analisis_sugerido($m),
             'accion' => '',
             'respuesta' => '',
-            'acuerdo' => '',
-            'fecha_reporte' => null,
+            'comentario' => '',
+            'fecha_reporte' => now()->toDateString(),
             'fecha_compromiso' => null,
             'resultado' => '',
+            'mensajes' => self::mensajesContestados($conductor_id, $desde, $hasta),
             'evidencia' => self::evidencia($m, $desde, $hasta, $conductor_id),
             'metricas' => self::metricas_legacy($m),
             'actual' => $m,
@@ -433,6 +538,7 @@ class DBConductoresCasos
             'id_log_conductor' => (int) $caso->id_log_conductor,
             'id_conductor' => (int) $caso->id_conductor,
             'conductor' => $caso->conductor,
+            'ultima_llamada' => self::ultima_llamada((int) $caso->id_conductor),
             'trt_id' => (int) $caso->last_id_trt,
             'trt' => $caso->trt_nombres ?? 'SIN TRT',
             'fecha_inicio' => $desde,
@@ -446,10 +552,11 @@ class DBConductoresCasos
             'analisis' => (string) $caso->analisis,
             'accion' => (string) $caso->accion,
             'respuesta' => (string) $caso->respuesta,
-            'acuerdo' => (string) $caso->acuerdo,
+            'comentario' => (string) $caso->acuerdo,
             'fecha_reporte' => $caso->fecha_reporte,
             'fecha_compromiso' => $caso->fecha_compromiso,
             'resultado' => (string) $caso->resultado,
+            'mensajes' => self::mensajesContestados((int) $caso->id_conductor, $desde, $hasta),
             'evidencia' => $evidencia,
             'metricas' => $caso->metricas ? (json_decode($caso->metricas, true) ?: []) : [],
             'actual' => $actual,
@@ -625,7 +732,7 @@ class DBConductoresCasos
             'ubicacion' => $data['ubicacion'] ?: 'LIMA',
             'usuario_id' => Auth::id(),
             'fecha_reporte' => $data['fecha_reporte'] ?: null,
-            'acuerdo' => $data['acuerdo'] ?: null,
+            'acuerdo' => ($data['comentario'] ?? $data['acuerdo'] ?? null) ?: null,
             'fecha_compromiso' => $data['fecha_compromiso'] ?: null,
             'resultado' => $data['resultado'] ?: null,
             'fecha_resultado' => $abierto ? null : now()->toDateString(),
@@ -730,6 +837,20 @@ class DBConductoresCasos
         }
 
         return $mapa;
+    }
+
+    public static function abiertosParaExcel(): array
+    {
+        return DB::select(
+            'SELECT l.*, c.nombres AS conductor,
+                    COALESCE(t.nombres, \'SIN TRT\') AS trt_nombres,
+                    (SELECT COUNT(*) FROM log_conductores_eventos e WHERE e.id_log_conductor = l.id_log_conductor) AS eventos
+             FROM log_conductores l
+             INNER JOIN conductores c ON c.id = l.id_conductor
+             LEFT JOIN trts t ON t.id = l.last_id_trt
+             WHERE l.activo = 1
+             ORDER BY FIELD(l.status, \'NUEVO\', \'EN CURSO\', \'REPORTADO\'), l.updated_at DESC'
+        );
     }
 
     public static function casos(): array

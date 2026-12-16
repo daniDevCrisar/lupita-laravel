@@ -38,13 +38,19 @@ class PrediccionApiControllerGBR extends Controller
 
         // --- SI PASA EL FILTRO, USAMOS EL GBR ---
         try {
-            $resultado = ModeloGbr::predecir($ancla, $ref, 'auto');
+            $resultado = ModeloGbr::predecir($ancla, $ref, 'auto', true);
         } catch (\Throwable $e) {
             return response()->json(['success' => false, 'error' => 'Error del modelo: ' . $e->getMessage()], 500);
         }
 
         if (!$resultado->ok) {
-            return response()->json(['success' => false, 'error' => $resultado->error], 404);
+            return response()->json([
+                'success' => false,
+                'error' => $resultado->error,
+                'ref' => $ref,
+                'ruta_requerida' => $resultado->ruta ?? null,
+                'ruta_objetivo' => $resultado->ruta_objetivo ?? null,
+            ], 404);
         }
 
         if (class_exists('\App\Database\DBPrediccionResultados')) {
@@ -197,6 +203,7 @@ class PrediccionApiControllerGBR extends Controller
             'ahora' => Carbon::now()->format('Y-m-d H:i:s'),
             'placa' => $r->ancla->placa ?? null,
             'ruta' => $r->ruta,
+            'ruta_objetivo' => $r->ruta_objetivo ?? $r->ruta,
             'ruta_nombre' => $r->ruta,
             'planta_carga' => $r->planta_clave,
             'planta_carga_nombre' => $r->planta_clave,
@@ -302,7 +309,7 @@ class PrediccionApiControllerGBR extends Controller
 
             // Fallback al GBR
             try {
-                $resultadoGbr = ModeloGbr::predecir($anclaRef, $ref, 'auto');
+                $resultadoGbr = ModeloGbr::predecir($anclaRef, $ref, 'auto', true);
                 if ($resultadoGbr->ok) {
                     $json = json_encode($this->respuesta_json_completa($resultadoGbr), JSON_PRESERVE_ZERO_FRACTION | JSON_PARTIAL_OUTPUT_ON_ERROR);
                     return response($json, 200)->header('Content-Type', 'application/json');
