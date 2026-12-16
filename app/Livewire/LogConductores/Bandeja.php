@@ -121,16 +121,17 @@ class Bandeja extends Component
             'form.analisis' => 'nullable|string|max:2000',
             'form.accion' => 'nullable|string|max:2000',
             'form.respuesta' => 'nullable|string|max:2000',
-            'form.acuerdo' => 'nullable|string|max:1000',
+            'form.comentario' => 'nullable|string|max:1000',
             'form.fecha_reporte' => 'nullable|date',
             'form.fecha_compromiso' => 'nullable|date',
-            'form.resultado' => 'nullable|in:' . implode(',', array_keys(DBConductoresCasos::RESULTADOS)),
+            'form.resultado' => 'nullable|string|max:500',
         ], [], [
             'form.tipo_caso' => 'tipo de caso',
             'form.status' => 'estado',
             'form.analisis' => 'analisis',
             'form.accion' => 'accion',
             'form.respuesta' => 'respuesta',
+            'form.comentario' => 'comentario',
             'form.resultado' => 'resultado',
         ]);
 
@@ -199,6 +200,7 @@ class Bandeja extends Component
             'tipos_caso' => DBConductoresCasos::TIPOS,
             'estados' => DBConductoresCasos::ESTADOS,
             'resultados' => DBConductoresCasos::RESULTADOS,
+            'resultados_frecuentes' => DBConductoresCasos::resultadosSugeridos(),
             'motivos' => DBConductoresCasos::MOTIVOS,
             'reglas' => [
                 'min' => DBConductoresCasos::MIN_LLAMADAS,

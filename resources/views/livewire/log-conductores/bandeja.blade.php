@@ -276,6 +276,12 @@
 
         {{-- ================= TABLA CASOS ================= --}}
         @if($tab === 'casos')
+            <div class="d-flex justify-content-end mb-2">
+                <a href="{{ route('lupita.conductores.casos.exportar_abiertos') }}" class="btn btn-success btn-sm">
+                    <i class="bi bi-file-earmark-excel me-1"></i>
+                    Descargar Excel · casos abiertos ({{ $resumen->abiertos }})
+                </a>
+            </div>
             <div class="table-responsive border border-top-0" style="max-height: 70vh; overflow-y: auto;">
                 <table class="table table-sm table-dark table-hover mb-0 align-middle">
                     <thead class="table-primary" style="position: sticky; top: 0; z-index: 2;">
@@ -389,6 +395,10 @@
                                             <small class="text-muted d-block">Conductor</small>
                                             <i class="bi bi-person me-1"></i>{{ $form['conductor'] }}
                                             <span class="text-muted">#{{ $form['id_conductor'] }}</span>
+                                            <small class="text-muted d-block mt-1">
+                                                <i class="bi bi-telephone me-1"></i>Última llamada:
+                                                {{ $form['ultima_llamada'] ? \Carbon\Carbon::parse($form['ultima_llamada'])->format('d/m/Y H:i') : '—' }}
+                                            </small>
                                         </div>
                                     </div>
                                     <div class="col-md-4">
@@ -485,9 +495,10 @@
                                             <div class="mt-2">
                                                 <small class="text-muted me-1">Telefonos:</small>
                                                 @foreach($ev['telefonos'] as $tlf)
-                                                    <span class="badge bg-{{ $tlf['activo'] ? 'success' : 'dark' }}">
+                                                    <span class="badge bg-{{ $tlf['activo'] ? 'success' : 'dark' }} fs-3">
                                                         {{ ltrim($tlf['telefono'], '51') }}
                                                     </span>
+                                                    <a href="https://wa.me/{{$tlf['telefono']}}?text=Buen%20dia%20sr%20{{$form['conductor']}}" target="_blank"><i class="fab fa-whatsapp"></i></a>
                                                 @endforeach
                                             </div>
                                         @endif
@@ -515,102 +526,149 @@
                                     </small>
                                 </div>
 
-                                {{-- Clasificacion y estado --}}
-                                <div class="row g-2 mb-2">
-                                    <div class="col-md-3">
-                                        <label class="form-label mb-1" for="m_tipo">Tipo de caso</label>
-                                        <select id="m_tipo" class="form-control form-control-sm" wire:model.live="form.tipo_caso">
-                                            @foreach($tipos_caso as $clave => $tipo)
-                                                <option value="{{ $clave }}">{{ $tipo['nombre'] }}</option>
-                                            @endforeach
-                                        </select>
-                                        @error('form.tipo_caso')<div class="text-danger small">{{ $message }}</div>@enderror
-                                    </div>
-                                    <div class="col-md-3">
-                                        <label class="form-label mb-1" for="m_motivo">Motivo</label>
-                                        <select id="m_motivo" class="form-control form-control-sm" wire:model="form.motivo">
-                                            @foreach($motivos as $clave => $nombre)
-                                                <option value="{{ $clave }}">{{ $nombre }}</option>
-                                            @endforeach
-                                        </select>
-                                    </div>
-                                    <div class="col-md-3">
-                                        <label class="form-label mb-1" for="m_estado">Estado</label>
-                                        <select id="m_estado" class="form-control form-control-sm" wire:model.live="form.status">
-                                            @foreach($estados as $clave => $item)
-                                                <option value="{{ $clave }}">{{ $item['nombre'] }}</option>
-                                            @endforeach
-                                        </select>
-                                        @error('form.status')<div class="text-danger small">{{ $message }}</div>@enderror
-                                    </div>
-                                    <div class="col-md-3">
-                                        <label class="form-label mb-1" for="m_ubic">Ubicacion</label>
-                                        <select id="m_ubic" class="form-control form-control-sm" wire:model="form.ubicacion">
-                                            <option value="LIMA">Lima</option>
-                                            <option value="PROVINCIA">Provincia</option>
-                                        </select>
-                                    </div>
-                                </div>
+                                <div class="row g-3">
+                                    <div class="col-lg-6">
+                                        {{-- Clasificacion y estado --}}
+                                        <div class="row g-2 mb-2">
+                                            <div class="col-6">
+                                                <label class="form-label mb-1" for="m_tipo">Tipo de caso</label>
+                                                <select id="m_tipo" class="form-control form-control-sm bg-dark text-white" wire:model.live="form.tipo_caso">
+                                                    @foreach($tipos_caso as $clave => $tipo)
+                                                        <option value="{{ $clave }}">{{ $tipo['nombre'] }}</option>
+                                                    @endforeach
+                                                </select>
+                                                @error('form.tipo_caso')<div class="text-danger small">{{ $message }}</div>@enderror
+                                            </div>
+                                            <div class="col-6">
+                                                <label class="form-label mb-1" for="m_motivo">Motivo</label>
+                                                <select id="m_motivo" class="form-control form-control-sm bg-dark text-white" wire:model="form.motivo">
+                                                    @foreach($motivos as $clave => $nombre)
+                                                        <option value="{{ $clave }}">{{ $nombre }}</option>
+                                                    @endforeach
+                                                </select>
+                                            </div>
+                                            <div class="col-6">
+                                                <label class="form-label mb-1" for="m_estado">Estado</label>
+                                                <select id="m_estado" class="form-control form-control-sm bg-dark text-white" wire:model.live="form.status">
+                                                    @foreach($estados as $clave => $item)
+                                                        <option value="{{ $clave }}">{{ $item['nombre'] }}</option>
+                                                    @endforeach
+                                                </select>
+                                                @error('form.status')<div class="text-danger small">{{ $message }}</div>@enderror
+                                            </div>
+                                            <div class="col-6">
+                                                <label class="form-label mb-1" for="m_ubic">Ubicacion</label>
+                                                <select id="m_ubic" class="form-control form-control-sm bg-dark text-white" wire:model="form.ubicacion">
+                                                    <option value="LIMA">Lima</option>
+                                                    <option value="PROVINCIA">Provincia</option>
+                                                </select>
+                                            </div>
+                                        </div>
 
-                                {{-- Analisis --}}
-                                <div class="mb-2">
-                                    <label class="form-label mb-1" for="m_analisis">
-                                        <i class="bi bi-file-earmark-text me-1"></i>Analisis
-                                    </label>
-                                    <textarea id="m_analisis" rows="3" class="form-control form-control-sm"
-                                              wire:model="form.analisis"
-                                              placeholder="Que patron se detecto y con que evidencia"></textarea>
-                                    @error('form.analisis')<div class="text-danger small">{{ $message }}</div>@enderror
-                                </div>
+                                        {{-- Analisis --}}
+                                        <div class="mb-2">
+                                            <label class="form-label mb-1" for="m_analisis">
+                                                <i class="bi bi-file-earmark-text me-1"></i>Analisis
+                                            </label>
+                                            <textarea id="m_analisis" rows="2" class="form-control form-control-sm bg-dark text-white"
+                                                      wire:model="form.analisis"
+                                                      placeholder="Que patron se detecto y con que evidencia"></textarea>
+                                            @error('form.analisis')<div class="text-danger small">{{ $message }}</div>@enderror
+                                        </div>
 
-                                <div class="row g-2 mb-2">
-                                    <div class="col-md-6">
-                                        <label class="form-label mb-1" for="m_accion">
-                                            <i class="bi bi-lightning me-1"></i>Accion tomada
-                                        </label>
-                                        <textarea id="m_accion" rows="2" class="form-control form-control-sm"
-                                                  wire:model="form.accion"
-                                                  placeholder="Que se hizo: llamada, mensaje, aviso al TRT"></textarea>
-                                    </div>
-                                    <div class="col-md-6">
-                                        <label class="form-label mb-1" for="m_respuesta">
-                                            <i class="bi bi-chat-left-text me-1"></i>Respuesta obtenida
-                                        </label>
-                                        <textarea id="m_respuesta" rows="2" class="form-control form-control-sm"
-                                                  wire:model="form.respuesta"
-                                                  placeholder="Que respondio el conductor o el transportista"></textarea>
-                                    </div>
-                                </div>
+                                        <div class="row g-2 mb-2">
+                                            <div class="col-6">
+                                                <label class="form-label mb-1" for="m_accion">
+                                                    <i class="bi bi-lightning me-1"></i>Accion tomada
+                                                </label>
+                                                <textarea id="m_accion" rows="2" class="form-control form-control-sm bg-dark text-white"
+                                                          wire:model="form.accion"
+                                                          placeholder="Que se hizo: llamada, mensaje, aviso al TRT"></textarea>
+                                            </div>
+                                            <div class="col-6">
+                                                <label class="form-label mb-1" for="m_respuesta">
+                                                    <i class="bi bi-chat-left-text me-1"></i>Respuesta obtenida
+                                                </label>
+                                                <textarea id="m_respuesta" rows="2" class="form-control form-control-sm bg-dark text-white"
+                                                          wire:model="form.respuesta"
+                                                          placeholder="Que respondio el conductor o el transportista"></textarea>
+                                            </div>
+                                        </div>
 
-                                {{-- Seguimiento --}}
-                                <div class="row g-2 mb-2">
-                                    <div class="col-md-3">
-                                        <label class="form-label mb-1" for="m_reporte">Fecha de reporte</label>
-                                        <input type="date" id="m_reporte" class="form-control form-control-sm"
-                                               wire:model="form.fecha_reporte">
-                                        @error('form.fecha_reporte')<div class="text-danger small">{{ $message }}</div>@enderror
+                                        {{-- Seguimiento --}}
+                                        <div class="row g-2 mb-2">
+                                            <div class="col-6">
+                                                <label class="form-label mb-1" for="m_reporte">Fecha de reporte</label>
+                                                <input type="date" id="m_reporte" class="form-control form-control-sm bg-dark text-white"
+                                                       wire:model="form.fecha_reporte">
+                                                @error('form.fecha_reporte')<div class="text-danger small">{{ $message }}</div>@enderror
+                                            </div>
+                                            <div class="col-6">
+                                                <label class="form-label mb-1" for="m_compromiso">Compromiso</label>
+                                                <input type="date" id="m_compromiso" class="form-control form-control-sm bg-dark text-white"
+                                                       wire:model="form.fecha_compromiso">
+                                                @error('form.fecha_compromiso')<div class="text-danger small">{{ $message }}</div>@enderror
+                                            </div>
+                                            <div class="col-6">
+                                                <label class="form-label mb-1" for="m_resultado">Resultado</label>
+                                                <input type="text" id="m_resultado" class="form-control form-control-sm bg-dark text-white"
+                                                       wire:model="form.resultado" list="resultado_list" placeholder="Resultado">
+                                                <datalist id="resultado_list">
+                                                    @foreach($resultados_frecuentes as $sugerencia)
+                                                        <option value="{{ $sugerencia->resultado }}"
+                                                                label="{{ $sugerencia->total ? $sugerencia->total . ' veces' : '' }}"></option>
+                                                    @endforeach
+                                                </datalist>
+                                                @error('form.resultado')<div class="text-danger small">{{ $message }}</div>@enderror
+                                            </div>
+                                            <div class="col-6">
+                                                <label class="form-label mb-1" for="m_comentario">Comentario</label>
+                                                <input type="text" id="m_comentario" class="form-control form-control-sm bg-dark text-white"
+                                                       wire:model="form.comentario" placeholder="Comentario sobre el caso">
+                                            </div>
+                                        </div>
                                     </div>
-                                    <div class="col-md-3">
-                                        <label class="form-label mb-1" for="m_compromiso">Compromiso</label>
-                                        <input type="date" id="m_compromiso" class="form-control form-control-sm"
-                                               wire:model="form.fecha_compromiso">
-                                        @error('form.fecha_compromiso')<div class="text-danger small">{{ $message }}</div>@enderror
-                                    </div>
-                                    <div class="col-md-3">
-                                        <label class="form-label mb-1" for="m_resultado">Resultado</label>
-                                        <select id="m_resultado" class="form-control form-control-sm"
-                                                wire:model="form.resultado" @disabled(!in_array($form['status'], ['CERRADO', 'CANCELADO']))>
-                                            <option value="">Sin definir</option>
-                                            @foreach($resultados as $clave => $nombre)
-                                                <option value="{{ $clave }}">{{ $nombre }}</option>
-                                            @endforeach
-                                        </select>
-                                        @error('form.resultado')<div class="text-danger small">{{ $message }}</div>@enderror
-                                    </div>
-                                    <div class="col-md-3">
-                                        <label class="form-label mb-1" for="m_acuerdo">Acuerdo</label>
-                                        <input type="text" id="m_acuerdo" class="form-control form-control-sm"
-                                               wire:model="form.acuerdo" placeholder="Compromiso concreto">
+
+                                    <div class="col-lg-6">
+                                        <div class="border border-secondary rounded p-2 h-100">
+                                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                                <strong class="text-info">
+                                                    <i class="bi bi-chat-dots me-1"></i>Mensajes de llamadas contestadas
+                                                </strong>
+                                                <small class="text-muted">últimas {{ count($form['mensajes'] ?? []) }}</small>
+                                            </div>
+                                            <div style="max-height: 360px; overflow: auto;">
+                                                @forelse($form['mensajes'] ?? [] as $item)
+                                                    @php $l = $item['llamada']; @endphp
+                                                    <div class="mb-2 pb-2 border-bottom border-secondary">
+                                                        <div class="d-flex justify-content-between small text-muted">
+                                                            <span>
+                                                                {{ \Carbon\Carbon::parse($l->created_at)->format('d/m/Y H:i') }}
+                                                                · {{ $l->ref ?: '-' }} · {{ $l->telefono }}
+                                                            </span>
+                                                            <span class="text-success">
+                                                                {{ $l->analisis_audio ?: ($l->analisis_transcripcion ?: ($l->ia_result_comments_text ?: '')) }}
+                                                            </span>
+                                                        </div>
+                                                        <div class="small mt-1">
+                                                            @forelse($item['mensajes'] as $mensaje)
+                                                                <div class="d-flex {{ $mensaje->tipo === 'USER' ? 'justify-content-start' : 'justify-content-end' }} mb-1">
+                                                                    <div class="{{ $mensaje->tipo === 'USER' ? 'bg-success' : 'bg-primary' }} text-white p-1 rounded"
+                                                                         style="max-width: 78%;">
+                                                                        <span class="text-muted">{{ $mensaje->tipo }}:</span>
+                                                                        {{ $mensaje->mensaje }}
+                                                                    </div>
+                                                                </div>
+                                                            @empty
+                                                                <span class="text-muted">Sin transcripción.</span>
+                                                            @endforelse
+                                                        </div>
+                                                    </div>
+                                                @empty
+                                                    <span class="text-muted">Sin llamadas contestadas con mensaje en el periodo.</span>
+                                                @endforelse
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
 

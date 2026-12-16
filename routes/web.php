@@ -87,6 +87,10 @@ Route::middleware(['auth'])->group(function () {
         Route::get('/conductores/casos', LogConductoresBandeja::class)->name('lupita.conductores.casos')
             ->middleware('permission:gestionar casos conductores');
 
+        Route::get('/conductores/casos/exportar-abiertos', [LogConductoresController::class, 'exportarAbiertos'])
+            ->name('lupita.conductores.casos.exportar_abiertos')
+            ->middleware('permission:gestionar casos conductores');
+
 
         Route::get('/transportistas', [LlamadasController::class, 'listar_trts'])->name('lupita.transportistas')
             ->middleware('permission:ver transportistas');
@@ -440,11 +444,6 @@ Route::middleware(['auth'])->group(function () {
             ->name('elevenlabs.detalle.json')
             ->middleware('permission:ver eleven labs');
 
-        // Audio en streaming: nunca se guarda en disco
-        Route::get('/audio/{conversation_id}', [ElevenLabsController::class, 'audio'])
-            ->name('elevenlabs.audio')
-            ->middleware('permission:escuchar audio eleven labs');
-
         // Trae el catalogo de asistentes del workspace a `elevenlabs_agentes`
         Route::post('/asistentes/sincronizar', [ElevenLabsController::class, 'sincronizarAsistentes'])
             ->name('elevenlabs.asistentes.sincronizar')
@@ -493,6 +492,12 @@ Route::middleware(['auth'])->group(function () {
     Route::get('/test-identificar-error-nombres', [ImportController::class, 'nombres_verificar_error'])
         ->middleware('permission:administrar usuarios');
 
+});
+
+Route::prefix('eleven-labs')->group(function () {
+    // Audio en streaming: nunca se guarda en disco
+    Route::get('/audio/{conversation_id}', [ElevenLabsController::class, 'audio'])
+        ->name('elevenlabs.audio');
 });
 
 
