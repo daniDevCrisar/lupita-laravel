@@ -126,6 +126,7 @@ final class MotorPresenta
         // 2) t_fin: cuándo queda libre el camión
         $etapas = is_array($e->etapas ?? null) ? $e->etapas : (array) ($e->etapas ?? []);
         $restante = null;
+        $brutoRestante = null;
 
         // se agrega a los supuestos cuando se descuenta el tiempo transcurrido
         $notaRestante = null;
@@ -145,6 +146,7 @@ final class MotorPresenta
                 max(1, (int) ($tramo->min ?? 0)) + max(0, (int) ($tramo->resto_min ?? 0)));
             $tFin = $ahora->copy()->addMinutes($restanteAhora);
             $restante = max(0, (int) round($fechaAncla->diffInMinutes($tFin)));
+            $brutoRestante = $restante;
         } else {
             $restante = self::faltantes($hito, $etapas);
             $faltaron = [];
@@ -164,6 +166,8 @@ final class MotorPresenta
                 $salida->advertencias[] = 'etapas_incompletas: la ruta del viaje en curso no tiene '
                     . implode(' + ', $faltaron) . '; se sumó lo que hay (' . Tiempo::hhmm($restante) . ')';
             }
+
+            $brutoRestante = $restante;
 
             if ($restante === null) {
                 $tFin = $ahora->copy();
@@ -601,8 +605,8 @@ final class MotorPresenta
         $salida->evidencia = $evidencia;
         $salida->confianza = $confianza->pct;
         $salida->confianza_motivo = $confianza->motivo;
-        $salida->desglose = self::desglose($cerrada, $restante, $hueco, $fuenteHueco, $traslado, $trasladoMin,
-            $tiempoMuerto, $esCadena, $esperaVentana, $espera,
+        $salida->desglose = self::desglose($cerrada, $restante, $brutoRestante, $hueco, $fuenteHueco, $traslado,
+            $trasladoMin, $tiempoMuerto, $esCadena, $esperaVentana, $espera,
             $tramo !== null ? 'ubicación declarada → destino (' . (string) ($tramo->fuente ?? 'sin dato') . ')'
                 : $fuenteRestante);
 
@@ -644,8 +648,8 @@ final class MotorPresenta
                     ? (string) ($piezasPerfecta->traslado->fuente ?? 'sin dato')
                     : 'sin dato') . ')';
         }
-        $salida->pasos = self::pasos($e, $salida, $fechaAncla, $t, $restante, $hueco, $trasladoMin, $tiempoMuerto,
-            $esperaVentana, $espera, $cerrada);
+        $salida->pasos = self::pasos($e, $salida, $fechaAncla, $t, $restante, $brutoRestante, $hueco, $trasladoMin,
+            $tiempoMuerto, $esperaVentana, $espera, $cerrada);
         $salida->duracion_total = Tiempo::hhmm((int) round(($t->getTimestamp() - $fechaAncla->getTimestamp()) / 60));
 
         return $salida;
@@ -879,8 +883,8 @@ final class MotorPresenta
      * @return array<int, array<string, mixed>>
      */
     private static function pasos(stdClass $e, stdClass $salida, Carbon $fechaAncla, Carbon $t, ?int $restante,
-                                  int $hueco, ?int $trasladoMin, int $tiempoMuerto, int $esperaVentana,
-                                  int $espera, bool $cerrada): array
+                                  ?int $brutoRestante, int $hueco, ?int $trasladoMin, int $tiempoMuerto,
+                                  int $esperaVentana, int $espera, bool $cerrada): array
     {
         $pasos = [];
         $planta = (string) ($e->planta_nombre ?? 'la planta de carga');
@@ -943,6 +947,11 @@ final class MotorPresenta
                     $detalle .= "\n⏳ Remanente condicional P50 con " . Tiempo::hhmm($edad)
                         . ' transcurridos: ' . Tiempo::hhmm($condicional);
                 }
+            }
+
+            if ($brutoRestante !== null && $brutoRestante !== $restante) {
+                $detalle .= "\n🔧 Ajustado: " . Tiempo::hhmm((int) $restante)
+                    . ' (suma bruta: ' . Tiempo::hhmm((int) $brutoRestante) . ')';
             }
 
             $agregar('restante_viaje', 'Falta del viaje en curso', $detalle, $restante);
@@ -1499,14 +1508,21 @@ final class MotorPresenta
     }
 
     /** @return array<int, array{concepto: string, min: int, fuente: string}> */
-    private static function desglose(bool $cerrada, ?int $restante, int $hueco, string $fuenteHueco, ?object $traslado,
-                                     ?int $trasladoMin, int $tiempoMuerto, bool $esCadena, int $esperaVentana,
-                                     int $espera, string $fuenteRestante = 'etapas de la ruta'): array
+    private static function desglose(bool $cerrada, ?int $restante, ?int $brutoRestante, int $hueco,
+                                     string $fuenteHueco, ?object $traslado, ?int $trasladoMin, int $tiempoMuerto,
+                                     bool $esCadena, int $esperaVentana, int $espera,
+                                     string $fuenteRestante = 'etapas de la ruta'): array
     {
         $filas = [];
 
         if (!$cerrada) {
-            $filas[] = ['concepto' => 'restante_viaje', 'min' => (int) ($restante ?? 0), 'fuente' => $fuenteRestante];
+            $filas[] = [
+                'concepto' => 'restante_viaje',
+                'min' => (int) ($restante ?? 0),
+                'bruto_min' => $brutoRestante === null ? null : (int) $brutoRestante,
+                'ajustado_min' => (int) ($restante ?? 0),
+                'fuente' => $fuenteRestante,
+            ];
         }
 
         $filas[] = ['concepto' => 'hueco_total', 'min' => $hueco, 'fuente' => $fuenteHueco];

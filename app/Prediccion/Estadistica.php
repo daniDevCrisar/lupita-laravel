@@ -13,6 +13,23 @@ namespace App\Prediccion;
  */
 final class Estadistica
 {
+    public const SHRINK_K = 8;
+
+    public static function contraccion($local, $global, int $n, ?int $k = null): ?float
+    {
+        if ($local === null || !is_numeric($local)) {
+            return null;
+        }
+        if ($global === null || !is_numeric($global)) {
+            return (float) $local;
+        }
+
+        $k = max(1, $k ?? self::SHRINK_K);
+        $n = max(0, $n);
+
+        return ((float) $local * $n + (float) $global * $k) / ($n + $k);
+    }
+
     /** Mediana de los valores (NULL si la lista queda vacía). */
     public static function mediana(array $valores): ?float
     {

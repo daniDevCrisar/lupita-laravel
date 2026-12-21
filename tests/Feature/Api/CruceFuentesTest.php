@@ -59,7 +59,8 @@ class CruceFuentesTest extends TestCase
     public function test_la_cola_y_el_descargue_salen_del_compilado_por_planta(): void
     {
         $hasta = Carbon::now();
-        $etapas = DBPrediccion::etapas_por_ruta($hasta->copy()->subDays(120), $hasta);
+        $desde = $hasta->copy()->subDays(120);
+        $etapas = DBPrediccion::etapas_por_ruta($desde, $hasta);
         $plantas = DBPrediccion::promedios_planta();
         $rutas = DBPrediccion::rutas();
 
@@ -71,6 +72,10 @@ class CruceFuentesTest extends TestCase
             if ($p === null || $p->prom_fuera_descarga_min === null || $p->prom_dentro_descarga_min === null) {
                 continue;
             }
+            // un compilado vencido no manda (item #6: frescura de compilados)
+            if (\App\Prediccion\Frescura::medir($p->actualizado_en ?? null)->stale) {
+                continue;
+            }
             if (!isset($etapas[(string) $id])) {
                 continue;
             }
@@ -80,11 +85,53 @@ class CruceFuentesTest extends TestCase
         }
 
         if ($ruta === null) {
-            $this->markTestSkipped('no hay rutas que terminen en una planta con descarga compilada');
+            $this->markTestSkipped('no hay rutas que terminen en una planta con descarga compilada y vigente');
         }
 
-        $this->assertSame((int) round((float) $planta->prom_fuera_descarga_min), $etapas[$ruta]['e5']);
-        $this->assertSame((int) round((float) $planta->prom_dentro_descarga_min), $etapas[$ruta]['e6']);
+        // el valor NO es el compilado crudo: se ENCOGE hacia la mediana global de
+        // las referencias (item #5: contracción jerárquica, w = n/(n+k))
+        $global = $this->medianaGlobal($desde, $hasta);
+        $n = (int) ($planta->viajes_descarga ?? $planta->viajes ?? 0);
+
+        $esperadoE5 = (int) round((float) Estadistica::contraccion(
+            (float) $planta->prom_fuera_descarga_min, $global['e5'], $n));
+        $esperadoE6 = (int) round((float) Estadistica::contraccion(
+            (float) $planta->prom_dentro_descarga_min, $global['e6'], $n));
+
+        $this->assertSame($esperadoE5, $etapas[$ruta]['e5'], 'e5 = compilado de planta encogido hacia el global');
+        $this->assertSame($esperadoE6, $etapas[$ruta]['e6'], 'e6 = compilado de planta encogido hacia el global');
+    }
+
+    /** Mediana global (todas las rutas) de cada etapa en la ventana: la misma que usa etapas_por_ruta. */
+    private function medianaGlobal(Carbon $desde, Carbon $hasta): array
+    {
+        $valores = ['e2' => [], 'e3' => [], 'e4' => [], 'e5' => [], 'e6' => []];
+
+        $filas = DB::select("
+            SELECT TIMESTAMPDIFF(MINUTE, presenta_para_carga, inicio_de_carga) AS e2,
+                   TIMESTAMPDIFF(MINUTE, inicio_de_carga, inicio_ruta) AS e3,
+                   TIMESTAMPDIFF(MINUTE, inicio_ruta, qr_llegada_destino) AS e4,
+                   TIMESTAMPDIFF(MINUTE, qr_llegada_destino, inicio_descargue) AS e5,
+                   TIMESTAMPDIFF(MINUTE, inicio_descargue, fin_descargue) AS e6
+            FROM referencias
+            WHERE ruta_id IS NOT NULL AND ruta_id <> ''
+              AND presenta_para_carga BETWEEN ? AND ?
+        ", [$desde->toDateTimeString(), $hasta->toDateTimeString()]);
+
+        foreach ($filas as $fila) {
+            foreach (array_keys($valores) as $clave) {
+                $valor = $fila->{$clave};
+                if ($valor === null) {
+                    continue;
+                }
+                $valor = (int) $valor;
+                if ($valor >= 0 && $valor <= DBPrediccion::TOPE_ETAPA) {
+                    $valores[$clave][] = $valor;
+                }
+            }
+        }
+
+        return array_map(static fn (array $lista) => Estadistica::mediana($lista), $valores);
     }
 
     public function test_el_cruce_del_viaje_premia_a_la_placa_con_muestra(): void

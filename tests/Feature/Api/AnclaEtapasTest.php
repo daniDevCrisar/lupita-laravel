@@ -54,6 +54,10 @@ class AnclaEtapasTest extends TestCase
             ->whereNotNull('compromiso_carga')
             ->whereNotNull('inicio_ruta')
             ->whereNull('fin_descargue')
+            // sin hitos POSTERIORES a inicio_ruta: si el viaje ya llegó o está
+            // descargando, su último evento es ese y no inicio_ruta
+            ->whereNull('qr_llegada_destino')
+            ->whereNull('inicio_descargue')
             ->whereColumn('compromiso_carga', '>', 'inicio_ruta')
             ->orderByDesc('compromiso_carga')
             ->first(['ref', 'placa', 'compromiso_carga', 'inicio_ruta']);

@@ -362,3 +362,90 @@ Artisan::command(
         return 0;
     }
 )->purpose('Mide qué mecanismo del motor aporta y cuál resta (y contra qué baseline)');
+
+// BACKTEST TEMPORAL POR SEGMENTO (ítem #4): parte el rango en segmentos de días
+// (sin random split) y en cada uno evalúa el motor con lo anterior a él — sin
+// compilados de todo el histórico — midiendo error y cobertura de la ventana
+// publicada y de la banda p25–p75 del hueco, por hito, ruta, planta, día y hora.
+Artisan::command(
+    'prediccion:backtest-temporal
+     {--desde= : inicio del rango (Y-m-d; por defecto hace 90 días)}
+     {--hasta= : fin del rango (Y-m-d; por defecto hoy)}
+     {--dias=30 : días por segmento temporal}
+     {--limite=200 : filas evaluadas por segmento}
+     {--placa= : sólo esta placa}
+     {--planta= : sólo esta planta de carga}
+     {--horizonte=0 : tope de horizonte en horas (0 = sin tope)}',
+    function () {
+        $datos = \App\Prediccion\BacktestTemporal::correr([
+            'desde' => $this->option('desde'),
+            'hasta' => $this->option('hasta'),
+            'dias' => (int) $this->option('dias'),
+            'limite' => (int) $this->option('limite'),
+            'placa' => (string) $this->option('placa'),
+            'planta' => (string) $this->option('planta'),
+            'horizonte_max_h' => (int) $this->option('horizonte'),
+        ]);
+
+        $p = $datos->parametros;
+        $num = fn ($valor, $sufijo = '') => $valor === null ? '—' : $valor . $sufijo;
+
+        $this->info('Backtest temporal por segmento (walk-forward, sin random split) '
+            . $p->desde . ' → ' . $p->hasta . ' · segmentos de ' . $p->dias . ' días · '
+            . 'compilados: ' . ($p->usar_compilados ? 'sí' : 'no'));
+        $this->comment('La ventana publicada [rápido, tardado] promete cubrir '
+            . $num($p->cobertura_esperada, ' %') . '; la banda p25–p75 del hueco, '
+            . $num($p->cobertura_p25_p75_nominal, ' %') . ' nominal.');
+        $this->newLine();
+
+        $linea = function (string $etiqueta, array $r) {
+            $this->line(sprintf(
+                '  %-22s %5d %8s %7s %6s %6s %6s %7s %8s %6s',
+                mb_substr($etiqueta, 0, 22),
+                (int) $r['n'],
+                $r['mae'] ?? '—',
+                $r['sesgo'] ?? '—',
+                isset($r['pct_1h']) ? $r['pct_1h'] . '%' : '—',
+                isset($r['pct_3h']) ? $r['pct_3h'] . '%' : '—',
+                isset($r['pct_6h']) ? $r['pct_6h'] . '%' : '—',
+                isset($r['cobertura_ventana']) ? $r['cobertura_ventana'] . '%' : '—',
+                isset($r['cobertura_p25_p75']) ? $r['cobertura_p25_p75'] . '%' : '—',
+                (int) ($r['n_p25'] ?? 0)
+            ));
+        };
+
+        $cabecera = function () {
+            $this->line(sprintf('  %-22s %5s %8s %7s %6s %6s %6s %7s %8s %6s',
+                'segmento', 'n', 'MAE', 'sesgo', '±1h', '±3h', '±6h', 'ventana', 'p25–p75', 'n p25'));
+        };
+
+        $this->comment('== Por segmento temporal ==');
+        $cabecera();
+        foreach ($datos->segmentos as $segmento) {
+            $linea($segmento->desde . '→' . $segmento->hasta, $segmento->resumen);
+        }
+        $linea('TOTAL', $datos->global->resumen);
+
+        foreach (['hito', 'ruta', 'planta', 'dia', 'hora'] as $dimension) {
+            $bloque = $datos->global->dimensiones[$dimension] ?? null;
+            if ($bloque === null) {
+                continue;
+            }
+
+            $this->newLine();
+            $this->comment('== ' . $bloque['titulo'] . ' (' . $bloque['total'] . ' segmentos) ==');
+            $cabecera();
+            foreach ($bloque['filas'] as $fila) {
+                $linea($fila['clave'], $fila);
+            }
+        }
+
+        $this->newLine();
+        $this->comment('"ventana" = % de reales dentro de [rápido, tardado]; "p25–p75" = % de reales dentro de '
+            . '[ancla + p25, ancla + p75] del hueco calibrado (nominal 50 %).');
+        $this->comment('Si la cobertura real queda lejos de la prometida en un segmento, ahí es donde la API no '
+            . 'cumple lo que dice.');
+
+        return 0;
+    }
+)->purpose('Backtest temporal por segmento con cobertura de la ventana y de la banda p25–p75');

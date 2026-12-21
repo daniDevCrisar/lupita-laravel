@@ -1590,7 +1590,21 @@ class Servicio
 
         $aprendizajeDesde = $desde->copy()->subDays(max(1, (int) $p->lookback_dias));
 
-        $etapas = DBPrediccion::etapas_por_ruta($aprendizajeDesde, $desde);
+        // BACKTEST TEMPORAL (`App\Prediccion\BacktestTemporal`): con
+        // `usar_compilados` en false no se usan los compilados de TODO el histórico
+        // (`tiempos_ruta_promedio`, `tiempos_planta_promedio`, la celda día/hora y
+        // el factor del día compilado), que mirarían el futuro del tramo evaluado.
+        // Las etapas salen sólo de las referencias anteriores al tramo y el factor
+        // del día, de los pares previos de la placa.
+        $usarCompilados = (bool) ($filtros['usar_compilados'] ?? true);
+        if (!$usarCompilados) {
+            $p->horario_activo = 0;
+            if ((int) ($p->dia_modo ?? Calibrador::DIA_FLOTA) === Calibrador::DIA_COMPILADO) {
+                $p->dia_modo = Calibrador::DIA_PLACA;
+            }
+        }
+
+        $etapas = DBPrediccion::etapas_por_ruta($aprendizajeDesde, $desde, $usarCompilados);
         $rutas = DBPrediccion::rutas();
 
         // filtro por PLANTA DE CARGA (local donde el camión se presenta). Sólo el
@@ -1862,6 +1876,17 @@ class Servicio
             $dentroFila = $rapido !== null && $tardado !== null
                 && $real->greaterThanOrEqualTo($rapido) && $real->lessThanOrEqualTo($tardado);
 
+            // BANDA p25–p75 DEL HUECO CALIBRADO: es la que publica el API cuando no
+            // hay ventana medida (`ventana.fuente = p25_p75_hueco`). Se mide aparte
+            // de la ventana publicada para saber si el p25–p75 cubre lo que dice
+            // (nominal 50 %). Ver App\Prediccion\BacktestTemporal.
+            $p25Hueco = $calibrador->p25_min ?? null;
+            $p75Hueco = $calibrador->p75_min ?? null;
+            $p25Fecha = $p25Hueco !== null ? $par->ancla->copy()->addMinutes((int) $p25Hueco) : null;
+            $p75Fecha = $p75Hueco !== null ? $par->ancla->copy()->addMinutes((int) $p75Hueco) : null;
+            $dentroP25P75 = $p25Fecha !== null && $p75Fecha !== null
+                && $real->greaterThanOrEqualTo($p25Fecha) && $real->lessThanOrEqualTo($p75Fecha);
+
             // el error de las cuatro fechas: sin el de la rápida y la tardada la
             // tabla no puede decir cuál quedó más cerca (comparaba sólo dos)
             $errorRapido = $rapido !== null ? self::minutos($real, $rapido) : null;
@@ -1901,6 +1926,21 @@ class Servicio
                 'ventana_desde' => $resultado->ventana['desde'] ?? null,
                 'ventana_hasta' => $resultado->ventana['hasta'] ?? null,
                 'dentro' => $dentroFila,
+                // BANDA p25–p75 DEL HUECO (fechas) y si la real cayó adentro: la
+                // cobertura que se valida en el backtest temporal por segmento
+                'p25' => $p25Fecha,
+                'p75' => $p75Fecha,
+                'dentro_p25_p75' => $p25Fecha !== null && $p75Fecha !== null ? $dentroP25P75 : null,
+                // de dónde salió la ventana publicada: 'residuos' (medida) o 'p25_p75_hueco'
+                'ventana_fuente' => $resultado->ventana_fuente ?? null,
+                'ventana_cobertura' => $resultado->ventana_cobertura ?? null,
+                // SEGMENTOS del backtest temporal: hito del ancla, ruta y planta de
+                // carga de la ref que se predice, día de la semana y hora del ancla
+                'hito' => 'fin_descargue',
+                'ruta' => $rutaSiguiente !== '' ? $rutaSiguiente : null,
+                'planta' => $plantaCarga !== '' ? $plantaCarga : null,
+                'dia' => (int) $par->ancla->format('N'),
+                'hora' => (int) $par->ancla->format('G'),
                 'evidencia' => $resultado->evidencia,
                 'confianza' => $resultado->confianza,
                 'estado' => $resultado->estado->clave ?? null,

@@ -2,7 +2,7 @@
  API DE PREDICCION DE CARGA
  Predice a que hora un camion se va a presentar para cargar
 ================================================================================
-Version       : 1.47
+Version       : 1.48
 Fecha         : 14/11/2026
 Base URL      : https://calls.pedrosotelo.fun
 Prefijo       : /api/prediccion
@@ -1373,6 +1373,41 @@ evidencia. Hay tres niveles.
   (`fin_descargue`), que es el unico caso en que se conoce la presentacion real
   de la siguiente. Las mejoras que tocan el VIAJE EN CURSO (restante_viaje) no se
   pueden medir ahi: se validan contra la llegada real (`qr_llegada_destino`).
+
+12.2.1 BACKTEST TEMPORAL POR SEGMENTO (comando)
+  `php artisan prediccion:backtest-temporal` parte el rango en SEGMENTOS TEMPORALES
+  consecutivos (de `--dias` dias; NO es random split) y en cada uno corre la misma
+  tabla de aciertos con lo ANTERIOR a ese segmento y SIN los compilados de todo el
+  historico (`usar_compilados = false`: ni tiempos_ruta_promedio, ni
+  tiempos_planta_promedio, ni la celda dia/hora, ni el factor del dia compilado:
+  esos mirarian el futuro del tramo que se evalua). Mide:
+    - error: MAE, sesgo, +-1h, +-3h, +-6h;
+    - COBERTURA DE LA VENTANA publicada [rapido, tardado] contra la
+      `ventana_cobertura` que promete el API (0.70 = 70 % por defecto);
+    - COBERTURA DE LA BANDA p25-p75 DEL HUECO calibrado ([ancla + p25, ancla + p75])
+      contra su 50 % nominal: es la banda que el API publica cuando no hay ventana
+      medida (`ventana.fuente = p25_p75_hueco`).
+  Y lo agrupa por SEGMENTO TEMPORAL y por hito del ancla, ruta, planta de carga,
+  dia de la semana y hora del ancla.
+
+    php artisan prediccion:backtest-temporal
+    php artisan prediccion:backtest-temporal --desde=2026-11-01 --hasta=2026-11-30 --dias=7
+    php artisan prediccion:backtest-temporal --placa=C0E912 --limite=500
+
+  Opciones: --desde --hasta (def: ultimos 90 dias) --dias=30 --limite=200
+  --placa --planta --horizonte=0 (tope de horizonte en horas).
+
+  Para que exista, `Servicio::backtest()` acepta `usar_compilados` (def true) y
+  cada fila trae ademas: `hito`, `ruta`, `planta`, `dia` (1=lunes..7=domingo),
+  `hora` (0-23, del ancla), `p25` / `p75` (fechas de la banda p25-p75 del hueco,
+  ancla + p25 / ancla + p75), `dentro_p25_p75` (null si el hueco no tiene
+  cuantiles), `ventana_fuente` y `ventana_cobertura`. Lo usa
+  `App\Prediccion\BacktestTemporal` (clase pura de lectura, no escribe nada).
+
+  OJO con la lectura: el backtest evalua anclas CERRADAS (`fin_descargue`), asi
+  que el segmento "hito" hoy tiene un solo valor; la segmentacion que discrimina
+  es ruta, planta, dia y hora. Con n chico por segmento los porcentajes bailan:
+  mirar `n` antes que el porcentaje.
 
 12.3 LO QUE TAMBIEN ES CALIBRACION (y no es una perilla)
   - Cuantiles del hueco: p25/mediana/p75 se miden con los pares reales de la
@@ -2928,6 +2963,42 @@ evidencia. Hay tres niveles.
                        `perfecta_sin_mezcla` 1.
 
                      Tests: FechaPerfectaTest (10) y TableroTest actualizado a seis fechas.
+
+  1.48 21/12/2026  - BACKTEST TEMPORAL POR SEGMENTO (item #4 del plan de mejoras):
+                     mide error y COBERTURA de la ventana por hito, ruta, planta, dia y
+                     hora, sin random split, y valida si la banda p25-p75 cubre lo que
+                     dice el API.
+
+                     - `php artisan prediccion:backtest-temporal` (ver 12.2.1): parte el
+                       rango en segmentos temporales consecutivos de `--dias` dias y en
+                       cada uno corre la tabla de aciertos con lo anterior a el y SIN los
+                       compilados de todo el historico (`usar_compilados = false`), que
+                       mirarian el futuro del tramo evaluado.
+                     - `Servicio::backtest()` acepta `usar_compilados` (def true; false
+                       no usa tiempos_ruta_promedio, tiempos_planta_promedio, la celda
+                       dia/hora ni el factor del dia compilado) y cada fila trae ahora
+                       `hito`, `ruta`, `planta`, `dia`, `hora`, `p25`, `p75`,
+                       `dentro_p25_p75`, `ventana_fuente` y `ventana_cobertura`.
+                     - `App\Prediccion\BacktestTemporal`: `correr()`, `resumir()` (MAE,
+                       sesgo, +-1h/+-3h/+-6h, cobertura de la ventana publicada contra
+                       `ventana_cobertura`, cobertura p25-p75 del hueco contra su 50 %
+                       nominal, de donde salio cada ventana) y `dimensiones()`.
+                     - El segmento "hito" hoy tiene un solo valor (`fin_descargue`: el
+                       backtest evalua anclas cerradas); ruta, planta, dia y hora si
+                       discriminan.
+
+                     El working tree trae ademas los avances que opencode habia dejado del
+                     mismo plan: #3 (bruto_min/ajustado_min en el paso de restante_viaje,
+                     MotorPresenta) cerrado, y de los items #5 y #6 la contraccion
+                     jerarquica de las medias/cuantiles de etapas por ruta y por planta
+                     hacia el global (`Estadistica::contraccion`, SHRINK_K = 8; ver
+                     DBPrediccion::etapas_por_ruta y DBTiemposPlanta) y la frescura de
+                     compilados (`App\Prediccion\Frescura`, 14 dias: un compilado vencido
+                     no manda sobre las referencias). Esos dos siguen sin su propio test ni
+                     el comando de revision.
+
+                     Tests: BacktestTemporalTest (unit, 7) y BacktestTemporalTest
+                     (feature, 2).
 
 ================================================================================
  FIN

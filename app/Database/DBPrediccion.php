@@ -39,7 +39,7 @@ class DBPrediccion
 
     private const MIN_MUESTRAS_REMANENTE = 4;
 
-    private const HITOS_REMANENTE = [
+    public const HITOS_REMANENTE = [
         'presenta_para_carga' => 'presenta_para_carga',
         'inicio_de_carga' => 'inicio_de_carga',
         'inicio_ruta' => 'inicio_ruta',
@@ -508,9 +508,9 @@ class DBPrediccion
      * @return array<string, array{e2: ?int, e3: ?int, e4: ?int, e5: ?int, e6: ?int,
      *                              e4_p75?: ?int, e5_p75?: ?int, e6_p75?: ?int, ciclo: ?int, n: int}>
      */
-    public static function etapas_por_ruta(Carbon $desde, Carbon $hasta): array
+    public static function etapas_por_ruta(Carbon $desde, Carbon $hasta, bool $usarCompilados = true): array
     {
-        $llave = $desde->toDateString() . '|' . $hasta->toDateString();
+        $llave = $desde->toDateString() . '|' . $hasta->toDateString() . '|' . ($usarCompilados ? 'c' : 'r');
         if (isset(self::$etapas[$llave])) {
             return self::$etapas[$llave];
         }
@@ -536,6 +536,7 @@ class DBPrediccion
         $porRuta = [];
         $muestras = [];
         $muestrasGlobal = [];
+        $etapasGlobal = array_fill_keys($etapasClaves, []);
         foreach ($filas as $fila) {
             $ruta = (string) $fila->ruta_id;
             $porRuta[$ruta] = $porRuta[$ruta] ?? ['n' => 0, 'valores' => array_fill_keys($etapasClaves, [])];
@@ -569,7 +570,15 @@ class DBPrediccion
                     continue;
                 }
                 $porRuta[$ruta]['valores'][$clave][] = $valor;
+                $etapasGlobal[$clave][] = $valor;
             }
+        }
+
+        $globales = [];
+        foreach ($etapasClaves as $clave) {
+            $globales[$clave] = \App\Prediccion\Estadistica::mediana($etapasGlobal[$clave]);
+            $globales[$clave . '_p25'] = \App\Prediccion\Estadistica::cuantil($etapasGlobal[$clave], 0.25);
+            $globales[$clave . '_p75'] = \App\Prediccion\Estadistica::cuantil($etapasGlobal[$clave], 0.75);
         }
 
         $salida = [];
@@ -580,14 +589,13 @@ class DBPrediccion
                 $lista = $datos['valores'][$clave];
                 $etapas[$clave] = $lista === []
                     ? null
-                    : (int) round((float) \App\Prediccion\Estadistica::mediana($lista));
+                    : (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                        \App\Prediccion\Estadistica::mediana($lista), $globales[$clave], count($lista)));
 
-                // el MISMO p25 por etapa: es la pieza de la fecha "perfecta" (lo
-                // que tarda el viaje cuando sale bien). Se calcula de las mismas
-                // referencias, así no hace falta otra consulta.
                 $etapas[$clave . '_p25'] = $lista === []
                     ? null
-                    : (int) round((float) \App\Prediccion\Estadistica::cuantil($lista, 0.25));
+                    : (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                        \App\Prediccion\Estadistica::cuantil($lista, 0.25), $globales[$clave . '_p25'], count($lista)));
             }
 
             $salida[$ruta] = $etapas;
@@ -597,35 +605,40 @@ class DBPrediccion
         // (`tiempos_ruta_promedio`, lo que sirve /api/tiempos/promedio) cuando
         // existe: es el numero que ve el usuario en esa pantalla, calculado con
         // topes y descarte de viajes raros. Sin compilado queda la mediana de refs.
-        $compilados = self::promedios_ruta();
-        foreach ($salida as $ruta => $etapas) {
-            $fila = $compilados[(string) $ruta] ?? null;
-            if ($fila === null || (int) ($fila->viajes ?? 0) < 3) {
-                continue;
-            }
+        if ($usarCompilados) {
+            $compilados = self::promedios_ruta();
+            foreach ($salida as $ruta => $etapas) {
+                $fila = $compilados[(string) $ruta] ?? null;
+                $viajes = (int) ($fila->viajes ?? 0);
+                if ($fila === null || $viajes < 3) {
+                    continue;
+                }
+                if (\App\Prediccion\Frescura::medir($fila->actualizado_en ?? null)->stale) {
+                    continue;
+                }
 
-            $viaje = $fila->mediana_min ?? null;
-            if ($viaje === null || (float) $viaje <= 0) {
-                $viaje = $fila->prom_min ?? null;
-            }
-            if ($viaje === null || (float) $viaje <= 0) {
-                continue;
-            }
+                $viaje = $fila->mediana_min ?? null;
+                if ($viaje === null || (float) $viaje <= 0) {
+                    $viaje = $fila->prom_min ?? null;
+                }
+                if ($viaje === null || (float) $viaje <= 0) {
+                    continue;
+                }
 
-            $salida[$ruta]['e4'] = (int) round((float) $viaje);
+                $salida[$ruta]['e4'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                    $viaje, $globales['e4'], $viajes));
 
-            // p25 compilado del viaje: la ida de la fecha "perfecta". Se guarda
-            // aparte (`e4_p25`) para que la mediana siga mandando en la normal.
-            $p25Viaje = $fila->p25_min ?? null;
-            if ($p25Viaje !== null && (float) $p25Viaje > 0) {
-                $salida[$ruta]['e4_p25'] = (int) round((float) $p25Viaje);
-            }
+                $p25Viaje = $fila->p25_min ?? null;
+                if ($p25Viaje !== null && (float) $p25Viaje > 0) {
+                    $salida[$ruta]['e4_p25'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                        $p25Viaje, $globales['e4_p25'], $viajes));
+                }
 
-            // p75 del viaje: es el techo que usa el motor cuando la mediana de la
-            // etapa ya se consumió (el camión va con retraso, no "ya llegó").
-            $p75 = $fila->p75_min ?? null;
-            if ($p75 !== null && (float) $p75 > 0) {
-                $salida[$ruta]['e4_p75'] = (int) round((float) $p75);
+                $p75 = $fila->p75_min ?? null;
+                if ($p75 !== null && (float) $p75 > 0) {
+                    $salida[$ruta]['e4_p75'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                        $p75, $globales['e4_p75'], $viajes));
+                }
             }
         }
 
@@ -634,73 +647,89 @@ class DBPrediccion
         // cuando la ruta termina en una planta del catalogo: `prom_fuera_descarga`
         // es la cola y `prom_dentro_descarga` el descargue, con la muestra de
         // todas las rutas que entran a esa planta.
-        $plantas = self::promedios_planta();
-        $catalogoRutas = self::rutas();
-        foreach ($salida as $ruta => $etapas) {
-            $catalogo = $catalogoRutas[(string) $ruta] ?? null;
+        if ($usarCompilados) {
+            $plantas = self::promedios_planta();
+            $catalogoRutas = self::rutas();
+            foreach ($salida as $ruta => $etapas) {
+                $catalogo = $catalogoRutas[(string) $ruta] ?? null;
 
-            $origen = (string) ($catalogo->origen_id ?? '');
-            $carga = $origen !== '' ? ($plantas[$origen] ?? null) : null;
-            if ($carga !== null) {
-                $fuera = $carga->prom_fuera_carga_min ?? null;
-                $dentro = $carga->prom_dentro_carga_min ?? null;
+                $origen = (string) ($catalogo->origen_id ?? '');
+                $carga = $origen !== '' ? ($plantas[$origen] ?? null) : null;
+                if ($carga !== null && !\App\Prediccion\Frescura::medir($carga->actualizado_en ?? null)->stale) {
+                    $n = (int) ($carga->viajes_carga ?? $carga->viajes ?? 0);
+                    $fuera = $carga->prom_fuera_carga_min ?? null;
+                    $dentro = $carga->prom_dentro_carga_min ?? null;
+                    if ($fuera !== null && (float) $fuera >= 0) {
+                        $salida[$ruta]['e2'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                            $fuera, $globales['e2'], $n));
+                    }
+                    if ($dentro !== null && (float) $dentro >= 0) {
+                        $salida[$ruta]['e3'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                            $dentro, $globales['e3'], $n));
+                    }
+
+                    $fueraP25 = $carga->p25_fuera_carga_min ?? null;
+                    $dentroP25 = $carga->p25_dentro_carga_min ?? null;
+                    if ($fueraP25 !== null && (float) $fueraP25 > 0) {
+                        $salida[$ruta]['e2_p25'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                            $fueraP25, $globales['e2_p25'], $n));
+                    }
+                    if ($dentroP25 !== null && (float) $dentroP25 > 0) {
+                        $salida[$ruta]['e3_p25'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                            $dentroP25, $globales['e3_p25'], $n));
+                    }
+
+                    $fueraP75 = $carga->p75_fuera_carga_min ?? $carga->p82_fuera_min ?? null;
+                    $dentroP75 = $carga->p75_dentro_carga_min ?? $carga->p82_dentro_min ?? null;
+                    if ($fueraP75 !== null && (float) $fueraP75 > 0) {
+                        $salida[$ruta]['e2_p75'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                            $fueraP75, $globales['e2_p75'], $n));
+                    }
+                    if ($dentroP75 !== null && (float) $dentroP75 > 0) {
+                        $salida[$ruta]['e3_p75'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                            $dentroP75, $globales['e3_p75'], $n));
+                    }
+                }
+
+                $destino = (string) ($catalogo->destino_id ?? '');
+                $planta = $destino !== '' ? ($plantas[$destino] ?? null) : null;
+                if ($planta === null || \App\Prediccion\Frescura::medir($planta->actualizado_en ?? null)->stale) {
+                    continue;
+                }
+
+                $n = (int) ($planta->viajes_descarga ?? $planta->viajes ?? 0);
+                $fuera = $planta->prom_fuera_descarga_min ?? null;
+                $dentro = $planta->prom_dentro_descarga_min ?? null;
                 if ($fuera !== null && (float) $fuera >= 0) {
-                    $salida[$ruta]['e2'] = (int) round((float) $fuera);
+                    $salida[$ruta]['e5'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                        $fuera, $globales['e5'], $n));
                 }
                 if ($dentro !== null && (float) $dentro >= 0) {
-                    $salida[$ruta]['e3'] = (int) round((float) $dentro);
+                    $salida[$ruta]['e6'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                        $dentro, $globales['e6'], $n));
                 }
 
-                $fueraP25 = $carga->p25_fuera_carga_min ?? null;
-                $dentroP25 = $carga->p25_dentro_carga_min ?? null;
+                $fueraP25 = $planta->p25_fuera_descarga_min ?? null;
+                $dentroP25 = $planta->p25_dentro_descarga_min ?? null;
                 if ($fueraP25 !== null && (float) $fueraP25 > 0) {
-                    $salida[$ruta]['e2_p25'] = (int) round((float) $fueraP25);
+                    $salida[$ruta]['e5_p25'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                        $fueraP25, $globales['e5_p25'], $n));
                 }
                 if ($dentroP25 !== null && (float) $dentroP25 > 0) {
-                    $salida[$ruta]['e3_p25'] = (int) round((float) $dentroP25);
+                    $salida[$ruta]['e6_p25'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                        $dentroP25, $globales['e6_p25'], $n));
                 }
 
-                $fueraP75 = $carga->p75_fuera_carga_min ?? $carga->p82_fuera_min ?? null;
-                $dentroP75 = $carga->p75_dentro_carga_min ?? $carga->p82_dentro_min ?? null;
+                $fueraP75 = $planta->p75_fuera_descarga_min ?? $planta->p82_fuera_min ?? null;
+                $dentroP75 = $planta->p75_dentro_descarga_min ?? $planta->p82_dentro_min ?? null;
                 if ($fueraP75 !== null && (float) $fueraP75 > 0) {
-                    $salida[$ruta]['e2_p75'] = (int) round((float) $fueraP75);
+                    $salida[$ruta]['e5_p75'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                        $fueraP75, $globales['e5_p75'], $n));
                 }
                 if ($dentroP75 !== null && (float) $dentroP75 > 0) {
-                    $salida[$ruta]['e3_p75'] = (int) round((float) $dentroP75);
+                    $salida[$ruta]['e6_p75'] = (int) round((float) \App\Prediccion\Estadistica::contraccion(
+                        $dentroP75, $globales['e6_p75'], $n));
                 }
-            }
-
-            $destino = (string) ($catalogo->destino_id ?? '');
-            $planta = $destino !== '' ? ($plantas[$destino] ?? null) : null;
-            if ($planta === null) {
-                continue;
-            }
-
-            $fuera = $planta->prom_fuera_descarga_min ?? null;
-            $dentro = $planta->prom_dentro_descarga_min ?? null;
-            if ($fuera !== null && (float) $fuera >= 0) {
-                $salida[$ruta]['e5'] = (int) round((float) $fuera);
-            }
-            if ($dentro !== null && (float) $dentro >= 0) {
-                $salida[$ruta]['e6'] = (int) round((float) $dentro);
-            }
-
-            $fueraP25 = $planta->p25_fuera_descarga_min ?? null;
-            $dentroP25 = $planta->p25_dentro_descarga_min ?? null;
-            if ($fueraP25 !== null && (float) $fueraP25 > 0) {
-                $salida[$ruta]['e5_p25'] = (int) round((float) $fueraP25);
-            }
-            if ($dentroP25 !== null && (float) $dentroP25 > 0) {
-                $salida[$ruta]['e6_p25'] = (int) round((float) $dentroP25);
-            }
-
-            $fueraP75 = $planta->p75_fuera_descarga_min ?? $planta->p82_fuera_min ?? null;
-            $dentroP75 = $planta->p75_dentro_descarga_min ?? $planta->p82_dentro_min ?? null;
-            if ($fueraP75 !== null && (float) $fueraP75 > 0) {
-                $salida[$ruta]['e5_p75'] = (int) round((float) $fueraP75);
-            }
-            if ($dentroP75 !== null && (float) $dentroP75 > 0) {
-                $salida[$ruta]['e6_p75'] = (int) round((float) $dentroP75);
             }
         }
 
@@ -724,7 +753,16 @@ class DBPrediccion
             $salida[$ruta]['remanente_cond_global'] = $condicionalGlobal['__global__'] ?? [];
         }
 
-        return self::$etapas[$llave] = $salida;
+        // la tabla del remanente condicional es pesada (ruta x hito x bucket). No
+        // acumular decenas de ventanas en el cache estático: en un proceso largo
+        // (la suite, una calibración) 20 ventanas agotan la memoria. Se guardan
+        // las últimas 3.
+        self::$etapas[$llave] = $salida;
+        if (count(self::$etapas) > 3) {
+            array_shift(self::$etapas);
+        }
+
+        return $salida;
     }
 
     private static function fecha_remanente($valor): ?Carbon
@@ -1008,7 +1046,8 @@ class DBPrediccion
         }
 
         try {
-            $filas = DB::select("SELECT planta_id, nombre, ubigeo, departamento, viajes,
+            $filas = DB::select("SELECT planta_id, nombre, ubigeo, departamento, viajes, viajes_carga,
+                    viajes_descarga, actualizado_en,
                     prom_fuera_carga_min, prom_dentro_carga_min, prom_fuera_descarga_min,
                     prom_dentro_descarga_min, prom_fuera_min, prom_dentro_min, prom_espera_min,
                     p25_fuera_carga_min, p75_fuera_carga_min,

@@ -2,6 +2,7 @@
 
 namespace App\Database;
 
+use App\Prediccion\Estadistica;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -325,6 +326,23 @@ class DBTiemposPlanta
         return (int) $valores[self::posicion($percentil, count($valores))];
     }
 
+    private static function universo(array $acumulados): object
+    {
+        $lados = [];
+        foreach ($acumulados as $planta) {
+            foreach ($planta->lados as $lado) {
+                $lados[] = $lado;
+            }
+        }
+
+        return self::medir($lados, null, null);
+    }
+
+    private static function encoger($local, $global, int $n)
+    {
+        return Estadistica::contraccion($local, $global, $n);
+    }
+
     /**
      * Tope que le toca a la planta segun el modo elegido.
      *
@@ -436,6 +454,7 @@ class DBTiemposPlanta
     ): object {
         $modo = array_key_exists($modo, self::MODOS) ? $modo : 'recomendado';
         $acumulados = self::acumulados($planta_id);
+        $global = self::universo($planta_id === null ? $acumulados : self::acumulados());
         $guardados = self::guardados();
         $plantas = self::plantas();
 
@@ -466,8 +485,8 @@ class DBTiemposPlanta
             }
 
             $descartados = $medida->descartados_fuera + $medida->descartados_dentro;
-            $prom_fuera = self::promedio($medida, 0);
-            $prom_dentro = self::promedio($medida, 3);
+            $prom_fuera = self::encoger(self::promedio($medida, 0), self::promedio($global, 0), $medida->cuentas[0]);
+            $prom_dentro = self::encoger(self::promedio($medida, 3), self::promedio($global, 3), $medida->cuentas[3]);
             $ficha = self::ficha($id, $plantas[$id] ?? null);
 
             $salida[] = (object) [
@@ -485,27 +504,27 @@ class DBTiemposPlanta
                 'descartados_dentro' => $medida->descartados_dentro,
                 'descartados' => $descartados,
                 'pct_descartado' => $lados > 0 ? round(100 * $descartados / $lados, 1) : null,
-                'prom_fuera_carga_min' => self::promedio($medida, 1),
-                'prom_dentro_carga_min' => self::promedio($medida, 4),
-                'prom_fuera_descarga_min' => self::promedio($medida, 2),
-                'prom_dentro_descarga_min' => self::promedio($medida, 5),
+                'prom_fuera_carga_min' => self::encoger(self::promedio($medida, 1), self::promedio($global, 1), $medida->cuentas[1]),
+                'prom_dentro_carga_min' => self::encoger(self::promedio($medida, 4), self::promedio($global, 4), $medida->cuentas[4]),
+                'prom_fuera_descarga_min' => self::encoger(self::promedio($medida, 2), self::promedio($global, 2), $medida->cuentas[2]),
+                'prom_dentro_descarga_min' => self::encoger(self::promedio($medida, 5), self::promedio($global, 5), $medida->cuentas[5]),
                 'prom_fuera_min' => $prom_fuera,
                 'prom_dentro_min' => $prom_dentro,
                 'prom_espera_min' => $prom_fuera !== null && $prom_dentro !== null
                     ? round($prom_fuera + $prom_dentro, 1)
                     : ($prom_fuera ?? $prom_dentro),
-                'p25_fuera_carga_min' => self::cuantil_medida($medida, 1, 25),
-                'p75_fuera_carga_min' => self::cuantil_medida($medida, 1, 75),
-                'p25_dentro_carga_min' => self::cuantil_medida($medida, 4, 25),
-                'p75_dentro_carga_min' => self::cuantil_medida($medida, 4, 75),
-                'p25_fuera_descarga_min' => self::cuantil_medida($medida, 2, 25),
-                'p75_fuera_descarga_min' => self::cuantil_medida($medida, 2, 75),
-                'p25_dentro_descarga_min' => self::cuantil_medida($medida, 5, 25),
-                'p75_dentro_descarga_min' => self::cuantil_medida($medida, 5, 75),
-                'p25_fuera_min' => self::cuantil_medida($medida, 0, 25),
-                'p75_fuera_min' => self::cuantil_medida($medida, 0, 75),
-                'p25_dentro_min' => self::cuantil_medida($medida, 3, 25),
-                'p75_dentro_min' => self::cuantil_medida($medida, 3, 75),
+                'p25_fuera_carga_min' => round(self::encoger(self::cuantil_medida($medida, 1, 25), self::cuantil_medida($global, 1, 25), $medida->cuentas[1])),
+                'p75_fuera_carga_min' => round(self::encoger(self::cuantil_medida($medida, 1, 75), self::cuantil_medida($global, 1, 75), $medida->cuentas[1])),
+                'p25_dentro_carga_min' => round(self::encoger(self::cuantil_medida($medida, 4, 25), self::cuantil_medida($global, 4, 25), $medida->cuentas[4])),
+                'p75_dentro_carga_min' => round(self::encoger(self::cuantil_medida($medida, 4, 75), self::cuantil_medida($global, 4, 75), $medida->cuentas[4])),
+                'p25_fuera_descarga_min' => round(self::encoger(self::cuantil_medida($medida, 2, 25), self::cuantil_medida($global, 2, 25), $medida->cuentas[2])),
+                'p75_fuera_descarga_min' => round(self::encoger(self::cuantil_medida($medida, 2, 75), self::cuantil_medida($global, 2, 75), $medida->cuentas[2])),
+                'p25_dentro_descarga_min' => round(self::encoger(self::cuantil_medida($medida, 5, 25), self::cuantil_medida($global, 5, 25), $medida->cuentas[5])),
+                'p75_dentro_descarga_min' => round(self::encoger(self::cuantil_medida($medida, 5, 75), self::cuantil_medida($global, 5, 75), $medida->cuentas[5])),
+                'p25_fuera_min' => round(self::encoger(self::cuantil_medida($medida, 0, 25), self::cuantil_medida($global, 0, 25), $medida->cuentas[0])),
+                'p75_fuera_min' => round(self::encoger(self::cuantil_medida($medida, 0, 75), self::cuantil_medida($global, 0, 75), $medida->cuentas[0])),
+                'p25_dentro_min' => round(self::encoger(self::cuantil_medida($medida, 3, 25), self::cuantil_medida($global, 3, 25), $medida->cuentas[3])),
+                'p75_dentro_min' => round(self::encoger(self::cuantil_medida($medida, 3, 75), self::cuantil_medida($global, 3, 75), $medida->cuentas[3])),
                 'percentil_rec' => $recomendado[2],
                 'p82_fuera_min' => $recomendado[0],
                 'p82_dentro_min' => $recomendado[1],
