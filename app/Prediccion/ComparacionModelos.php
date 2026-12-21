@@ -8,14 +8,12 @@ use App\Database\DBPrediccion;
 
 class ComparacionModelos
 {
-    /** Tope de error absoluto del KPI del entrenamiento GBR. */
     public const TOPE_KPI_MIN = 10080;
 
     public static function comparar(array $filtros = []): stdClass
     {
         $limite = (int) ($filtros['limite'] ?? 0);
 
-        // Si el límite es 0 (todas), pedimos 10000 al motor actual y al GBR
         $limiteActual = ($limite === 0) ? 10000 : $limite;
 
         if ($limite !== 0 && !in_array($limite, PrediccionController::FILAS_ACIERTOS, true)) {
@@ -28,21 +26,18 @@ class ComparacionModelos
             'placa' => trim((string) ($filtros['placa'] ?? '')),
         ];
 
-        // NUEVO: extraemos el hito forzado
         $hitoForzado = $filtros['hito'] ?? null;
 
-        // 1. Correr el motor actual (Le pasamos el hito si tu clase Servicio lo soporta)
         $actual = Servicio::backtest($comunes + [
                 'limite' => $limiteActual,
                 'horizonte_max_h' => 0,
-                'hito' => $hitoForzado, // <-- NUEVO
+                'hito' => $hitoForzado,
             ]);
 
-        // 2. Correr el nuevo modelo GBR (Le pasamos el hito)
         $gbr = ModeloGbr::backtest($comunes + [
                 'limite' => 10000,
                 'banda' => 'auto',
-                'hito' => $hitoForzado, // <-- NUEVO
+                'hito' => $hitoForzado,
             ]);
 
         $porRef = [];
@@ -61,43 +56,38 @@ class ComparacionModelos
         $filas = [];
         $sinGbr = 0;
         $escenariosList = ['perfecta', 'rapido', 'normal', 'consenso', 'base_ajustada', 'tardado'];
-        // NUEVO: Leer el filtro de la vista
         $soloMismoUbigeo = $filtros['solo_mismo_ubigeo'] ?? false;
 
+        // Cache local de refs para evitar queries repetidas en solo_mismo_ubigeo
+        $refCache = [];
 
         foreach ($actual->filas as $filaActual) {
             $ref = (string) ($filaActual->ref ?? '');
             $anclaRef = (string) ($filaActual->ancla_ref ?? '');
 
-            // --- PEGAR AQUÍ EL FILTRO ---
             if ($soloMismoUbigeo) {
-                // Buscamos las rutas en la base de datos (porque el backtest viejo no las trae)
-                $anclaData = \App\Database\DBPrediccion::ref($anclaRef);
-                $actualData = \App\Database\DBPrediccion::ref($ref);
+                if (!isset($refCache[$anclaRef])) $refCache[$anclaRef] = DBPrediccion::ref($anclaRef);
+                if (!isset($refCache[$ref])) $refCache[$ref] = DBPrediccion::ref($ref);
+
+                $anclaData = $refCache[$anclaRef];
+                $actualData = $refCache[$ref];
 
                 $rutaAncla = $anclaData->ruta_id ?? '';
                 $rutaActual = $actualData->ruta_id ?? '';
 
-                // Extraemos el destino del ancla y el origen de la nueva ruta
                 $partesAncla = explode('-', str_replace('RUT_', '', $rutaAncla));
                 $destinoAncla = $partesAncla[1] ?? '';
 
                 $partesActual = explode('-', str_replace('RUT_', '', $rutaActual));
                 $origenActual = $partesActual[0] ?? '';
 
-                // Si no coinciden, saltamos esta fila
                 if ($destinoAncla === '' || $origenActual === '' || $destinoAncla !== $origenActual) {
                     continue;
                 }
             }
-            // -----------------------------
-
-            // A partir de aquí, sigue el código normal que ya tenías:
-
 
             $filaGbr = $porRef[$ref] ?? null;
 
-            // Si el GBR no tiene esta ref o usó otra ancla, la recalculamos 1 a 1
             if ($filaGbr === null || (string) ($filaGbr->ancla_ref ?? '') !== $anclaRef) {
                 $conAnclaActual = ModeloGbr::predecir($anclaRef, $ref, 'auto');
                 if (!$conAnclaActual->ok) {
@@ -109,7 +99,6 @@ class ComparacionModelos
 
             $errorActual = $filaActual->error_min !== null ? (float) $filaActual->error_min : null;
 
-            // Extraer los 6 escenarios y calcular el error de cada uno
             $escenariosConError = [];
             foreach ($escenariosList as $clave) {
                 $escData = $filaGbr->escenarios[$clave] ?? null;
@@ -143,6 +132,14 @@ class ComparacionModelos
                 'actual' => (object) [
                     'presenta' => $filaActual->predicho,
                     'error_min' => $errorActual,
+                    'escenarios' => (object) [
+                        'normal' => $filaActual->error_min ?? null,
+                        'perfecta' => $filaActual->error_perfecta_min ?? null,
+                        'rapido' => $filaActual->error_rapido_min ?? null,
+                        'tardado' => $filaActual->error_tardado_min ?? null,
+                        'base_ajustada' => $filaActual->error_probable_min ?? null,
+                        'consenso' => $filaActual->error_consenso_min ?? null,
+                    ],
                 ],
                 'gbr' => (object) [
                     'escenarios' => $escenariosConError
@@ -190,33 +187,37 @@ class ComparacionModelos
         $resumenActual = Aciertos::resumir($erroresActual);
         $resumenGbr = Aciertos::resumir($erroresGbr);
 
-        // --- NUEVO: CALCULAR KPIs POR BANDA Y ESCENARIO ---
         $kpisBanda = [];
-
         foreach (ModeloGbr::BANDAS as $banda) {
-            $erroresActualBanda = $porBanda[$banda]['actual'] ?? [];
-
-            $kpisBanda[$banda] = (object)[
-                'actual' => Aciertos::resumir($erroresActualBanda),
-                'gbr' => (object)[]
+            $kpisBanda[$banda] = (object) [
+                'actual' => (object) [],
+                'gbr' => (object) [],
             ];
 
             foreach ($escenariosList as $esc) {
-                $erroresGbrEsc = [];
-
+                // Actual por escenario
+                $erroresActualEsc = [];
                 foreach ($filas as $fila) {
                     if ($fila->banda !== $banda) continue;
+                    $err = $fila->actual->escenarios->{$esc} ?? null;
+                    if ($err !== null && abs($err) <= self::TOPE_KPI_MIN) {
+                        $erroresActualEsc[] = $err;
+                    }
+                }
+                $kpisBanda[$banda]->actual->{$esc} = Aciertos::resumir($erroresActualEsc);
 
+                // GBR por escenario (como ya lo tenías)
+                $erroresGbrEsc = [];
+                foreach ($filas as $fila) {
+                    if ($fila->banda !== $banda) continue;
                     $err = $fila->gbr->escenarios[$esc]->error_min ?? null;
                     if ($err !== null && abs($err) <= self::TOPE_KPI_MIN) {
                         $erroresGbrEsc[] = $err;
                     }
                 }
-
                 $kpisBanda[$banda]->gbr->{$esc} = Aciertos::resumir($erroresGbrEsc);
             }
         }
-        // ---------------------------------------------------
 
         $deltaMae = null;
         if ($resumenActual->mae_min !== null && $resumenGbr->mae_min !== null) {

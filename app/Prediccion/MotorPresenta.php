@@ -62,7 +62,7 @@ final class MotorPresenta
     private const DIA = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'];
 
     /** @see self::predecir() */
-    public static function predecir(stdClass $e): stdClass
+    public static function predecir(stdClass $e, bool $modoBacktest = false): stdClass
     {
         $p = $e->parametros ?? (object) [];
         $ahora = self::carbon($e->ahora ?? null) ?? Carbon::now();
@@ -84,13 +84,19 @@ final class MotorPresenta
         ];
 
         // 1) la referencia ya presentó: no hay nada que predecir
-        $refPresenta = self::carbon($e->ref_presenta ?? null);
-        if ($refPresenta !== null && $refPresenta->lessThanOrEqualTo($ahora)) {
-            $salida->ya_presento = true;
-            $salida->advertencias[] = 'ya_presento: la referencia ya tiene presenta_para_carga registrado';
+        if (!$modoBacktest) {
+            $refPresenta = self::carbon($e->ref_presenta ?? null);
+            if ($refPresenta !== null && $refPresenta->lessThanOrEqualTo($ahora)) {
+                $salida->ya_presento = true;
+                $salida->advertencias[] = 'ya_presento: la referencia ya tiene presenta_para_carga registrado';
 
-            return $salida;
+                return $salida;
+            }
         }
+
+
+
+
 
         if ($fechaAncla === null) {
             $salida->advertencias[] = 'sin_ancla: no hay ningún hito previo del camión';
@@ -100,12 +106,11 @@ final class MotorPresenta
 
         // un hito mal cargado con fecha posterior al corte no puede correr la
         // predicción hacia el futuro
-        if ($fechaAncla->greaterThan($ahora)) {
+        if (!$modoBacktest && $fechaAncla->greaterThan($ahora)) {
             $fechaAncla = $ahora->copy();
             $salida->ancla->fecha = $fechaAncla;
             $salida->ancla->edad_min = 0;
-            $salida->advertencias[] = 'ancla_futura: el último hito del camión está fechado después del corte; '
-                . 'se usa el corte como ancla';
+            $salida->advertencias[] = 'ancla_futura: ...';
         }
 
         // un ancla de días no sirve para predecir: devolver "ahora" con la forma de
@@ -114,9 +119,7 @@ final class MotorPresenta
         $topeAncla = max(1, (int) ($p->tope_hueco_min ?? Calibrador::TOPE_HUECO));
         $edadMin = (int) round($fechaAncla->diffInMinutes($ahora));
         if ($edadMin > $topeAncla) {
-            $salida->advertencias[] = 'ancla_vieja: el último hito del camión tiene ' . round($edadMin / 60, 1)
-                . ' h (máximo ' . intdiv($topeAncla, 60) . ' h); no hay con qué predecir esta referencia';
-
+            $salida->advertencias[] = 'ancla_vieja: ...';
             return $salida;
         }
 
@@ -126,6 +129,7 @@ final class MotorPresenta
 
         // se agrega a los supuestos cuando se descuenta el tiempo transcurrido
         $notaRestante = null;
+        $fuenteRestante = 'etapas de la ruta';
 
         // El operador declaró dónde está el camión AHORA y se ruteó desde ahí
         // hasta el destino del viaje. Eso manda sobre las medianas de la ruta:
@@ -165,27 +169,31 @@ final class MotorPresenta
                 $tFin = $ahora->copy();
                 $salida->advertencias[] = 'etapas_incompletas: la ruta del viaje en curso no tiene los promedios E2..E6; se asume que el camión queda libre ahora';
             } elseif ((int) ($p->descontar_transcurrido ?? 1) === 1) {
-                // Lo que el camión YA lleva manejado se descuenta: lo que le falta
-                // es la mediana de la etapa menos lo transcurrido. (Antes se sumaba
-                // la etapa entera desde el hito y, si ya estaba vencida, se
-                // recortaba a 0, o sea "ya llegó".)
                 $edad = max(0, (int) round($fechaAncla->diffInMinutes($ahora)));
-                $queda = $restante - $edad;
+                $condicional = self::remanente_condicional($hito, $etapas, $edad, 0.50);
 
-                if ($queda > 0) {
-                    $tFin = $ahora->copy()->addMinutes($queda);
-                    $notaRestante = 'al viaje le faltan ' . Tiempo::hhmm($queda) . ': la mediana de su ruta ('
-                        . Tiempo::hhmm($restante) . ') menos ' . Tiempo::hhmm($edad) . ' ya transcurridos';
+                if ($condicional !== null) {
+                    $tFin = $ahora->copy()->addMinutes($condicional);
+                    $notaRestante = 'remanente condicional P50 con ' . Tiempo::hhmm($edad)
+                        . ' transcurridos: ' . Tiempo::hhmm($condicional)
+                        . '; suma bruta de etapas: ' . Tiempo::hhmm((int) $restante);
+                    $fuenteRestante = 'remanente condicional P50';
                 } else {
-                    // la mediana ya se consumió: se espera hasta el p75 medido de la
-                    // etapa en vez de dar por hecho que ya descargó
-                    $tope = self::faltantes_p75($hito, $etapas) ?? $restante;
-                    $espera = max(0, $tope - $edad);
-                    $tFin = $ahora->copy()->addMinutes($espera);
-                    $salida->advertencias[] = 'etapa_vencida: la mediana de la etapa (' . Tiempo::hhmm($restante)
-                        . ') se consumió hace ' . Tiempo::hhmm($edad - $restante)
-                        . '; se espera hasta el p75 de la etapa (' . Tiempo::hhmm($tope) . ')'
-                        . ($espera > 0 ? ': ' . Tiempo::hhmm($espera) . ' más' : ' y tampoco alcanza, se cuenta desde ahora');
+                    $queda = $restante - $edad;
+
+                    if ($queda > 0) {
+                        $tFin = $ahora->copy()->addMinutes($queda);
+                        $notaRestante = 'al viaje le faltan ' . Tiempo::hhmm($queda) . ': la mediana de su ruta ('
+                            . Tiempo::hhmm($restante) . ') menos ' . Tiempo::hhmm($edad) . ' ya transcurridos';
+                    } else {
+                        $tope = self::faltantes_p75($hito, $etapas) ?? $restante;
+                        $espera = max(0, $tope - $edad);
+                        $tFin = $ahora->copy()->addMinutes($espera);
+                        $salida->advertencias[] = 'etapa_vencida: la mediana de la etapa (' . Tiempo::hhmm($restante)
+                            . ') se consumió hace ' . Tiempo::hhmm($edad - $restante)
+                            . '; se espera hasta el p75 de la etapa (' . Tiempo::hhmm($tope) . ')'
+                            . ($espera > 0 ? ': ' . Tiempo::hhmm($espera) . ' más' : ' y tampoco alcanza, se cuenta desde ahora');
+                    }
                 }
 
                 $restante = max(0, (int) round($fechaAncla->diffInMinutes($tFin)));
@@ -596,7 +604,7 @@ final class MotorPresenta
         $salida->desglose = self::desglose($cerrada, $restante, $hueco, $fuenteHueco, $traslado, $trasladoMin,
             $tiempoMuerto, $esCadena, $esperaVentana, $espera,
             $tramo !== null ? 'ubicación declarada → destino (' . (string) ($tramo->fuente ?? 'sin dato') . ')'
-                : 'etapas de la ruta');
+                : $fuenteRestante);
 
         // el desglose tiene que reconstruir la hora publicada, incluso cuando un
         // recorte (atrasado, etapa vencida) movió el resultado
@@ -925,9 +933,16 @@ final class MotorPresenta
                     $detalle .= ' · ya transcurrido desde el punto de partida: ' . Tiempo::hhmm($yaTranscurrido);
                 }
             } else {
-                $detalle = 'le faltan las etapas que siguen a '
-                    . Tiempo::hito($salida->ancla->hito ?? null)
-                    . ' en su ruta (medianas de la ruta)';
+                $hito = $salida->ancla->hito ?? null;
+                $etapas = is_array($e->etapas ?? null) ? $e->etapas : (array) ($e->etapas ?? []);
+                $detalle = self::detalle_etapas_faltantes($hito, $etapas);
+                $edad = (int) ($salida->ancla->edad_min ?? 0);
+                $condicional = self::remanente_condicional($hito, $etapas, $edad, 0.50);
+
+                if ($condicional !== null) {
+                    $detalle .= "\n⏳ Remanente condicional P50 con " . Tiempo::hhmm($edad)
+                        . ' transcurridos: ' . Tiempo::hhmm($condicional);
+                }
             }
 
             $agregar('restante_viaje', 'Falta del viaje en curso', $detalle, $restante);
@@ -991,6 +1006,105 @@ final class MotorPresenta
         }
 
         return $pasos;
+    }
+
+    private static function detalle_etapas_faltantes(?string $hito, array $etapas): string
+    {
+        $claves = $hito !== null ? (self::FALTANTES[$hito] ?? null) : null;
+        if ($claves === null) {
+            return 'le faltan las etapas que siguen a '
+                . Tiempo::hito($hito)
+                . ' en su ruta (medianas de la ruta)';
+        }
+
+        $etiquetas = [
+            'e2' => ['⏱️', 'espera en planta'],
+            'e3' => ['📦', 'fin de carga'],
+            'e4' => ['🚛', 'ruta'],
+            'e5' => ['📍', 'llegada'],
+            'e6' => ['📥', 'descarga'],
+        ];
+
+        $lineas = ['📋 Etapas que faltan desde ' . (string) $hito . ':'];
+        $total = 0;
+
+        foreach ($claves as $clave) {
+            [$emoji, $nombre] = $etiquetas[$clave] ?? ['📌', $clave];
+            $valor = $etapas[$clave] ?? null;
+            $prefijo = '  ' . $emoji . ' ' . strtoupper($clave) . ' (' . $nombre . '): ';
+
+            if ($valor === null || !is_numeric($valor)) {
+                $lineas[] = $prefijo . '—';
+
+                continue;
+            }
+
+            $min = min(self::TOPE_ETAPA, max(0, (int) round((float) $valor)));
+            $total += $min;
+            $lineas[] = $prefijo . Tiempo::hhmm($min);
+        }
+
+        $lineas[] = '🧮 Suma bruta: ' . Tiempo::hhmm(min(self::TOPE_ETAPA, $total));
+
+        return implode("\n", $lineas);
+    }
+
+    public static function remanente_condicional(?string $hito, array $etapas, int $edad, float $cuantil): ?int
+    {
+        if ($hito === null) {
+            return null;
+        }
+
+        $tablas = [$etapas['remanente_cond'] ?? [], $etapas['remanente_cond_global'] ?? []];
+        $clave = 'p' . (int) round($cuantil * 100);
+
+        foreach ($tablas as $tabla) {
+            $hitos = $tabla[$hito] ?? null;
+            if (!is_array($hitos) || $hitos === []) {
+                continue;
+            }
+
+            $valor = self::interpolar_remanente($hitos, $edad, $clave);
+            if ($valor !== null) {
+                return $valor;
+            }
+        }
+
+        return null;
+    }
+
+    private static function interpolar_remanente(array $hitos, int $edad, string $clave): ?int
+    {
+        $menor = null;
+        $mayor = null;
+
+        foreach ($hitos as $bucket => $fila) {
+            $b = (int) $bucket;
+            if (!isset($fila[$clave])) {
+                continue;
+            }
+
+            if ($b <= $edad && ($menor === null || $b > $menor[0])) {
+                $menor = [$b, (int) $fila[$clave]];
+            }
+            if ($b >= $edad && ($mayor === null || $b < $mayor[0])) {
+                $mayor = [$b, (int) $fila[$clave]];
+            }
+        }
+
+        if ($menor === null && $mayor === null) {
+            return null;
+        }
+        if ($menor === null) {
+            return $mayor[1];
+        }
+        if ($mayor === null || $menor[0] === $mayor[0]) {
+            return $menor[1];
+        }
+
+        $fraccion = ($edad - $menor[0]) / ($mayor[0] - $menor[0]);
+
+        return (int) round($menor[1] + $fraccion * ($mayor[1] - $menor[1]));
     }
 
     /**

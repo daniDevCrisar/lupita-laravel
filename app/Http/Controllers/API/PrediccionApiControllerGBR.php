@@ -8,7 +8,7 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use stdClass;
-use App\Database\DBPrediccion; // Asegúrate de tener este use
+use App\Database\DBPrediccion;
 
 class PrediccionApiControllerGBR extends Controller
 {
@@ -31,12 +31,10 @@ class PrediccionApiControllerGBR extends Controller
         $ref = mb_strtoupper(trim((string) $request->query('ref', '')));
         $ancla = mb_strtoupper(trim((string) $request->query('ancla', '')));
 
-        // --- EVALUACIÓN DE REGLAS DE NEGOCIO ---
         if ($this->debeUsarMotorViejo($ref, $ancla)) {
             return $this->predecirConMotorViejo($ref, $ancla, $request->query('ahora'));
         }
 
-        // --- SI PASA EL FILTRO, USAMOS EL GBR ---
         try {
             $resultado = ModeloGbr::predecir($ancla, $ref, 'auto', true);
         } catch (\Throwable $e) {
@@ -61,11 +59,6 @@ class PrediccionApiControllerGBR extends Controller
         return response($json, 200)->header('Content-Type', 'application/json');
     }
 
-    /**
-     * Evalúa si la petición debe ser derivada al motor antiguo.
-     * Actualmente: si el ancla es 'inicio_descargue' y el destino del ancla es el mismo
-     * que el origen de la nueva ruta.
-     */
     private function debeUsarMotorViejo(string $ref, string $anclaRef): bool
     {
         if ($anclaRef === '') {
@@ -80,34 +73,36 @@ class PrediccionApiControllerGBR extends Controller
                 return false;
             }
 
-            // 1. Verificamos el hito del ancla
             $hitoAncla = \App\Database\DBPrediccion::hito_mas_reciente($anclaData);
 
-            // 2. Extraemos las rutas
             $rutaAncla = $anclaData->ruta_id ?? '';
             $rutaActual = $actualData->ruta_id ?? '';
 
-            // 3. Extraemos las plantas (asumiendo formato RUT_X-Y, o usando el origen/destino del objeto si existe)
             $partesAncla = explode('-', str_replace('RUT_', '', $rutaAncla));
             $destinoAncla = $partesAncla[1] ?? $anclaData->destino_id ?? '';
 
             $partesActual = explode('-', str_replace('RUT_', '', $rutaActual));
             $origenActual = $partesActual[0] ?? $actualData->origen_id ?? '';
 
-            // 4. Buscamos los ubigeos en la tabla locales (agregando LOC_ si hace falta)
             $ubiDestinoAncla = $this->obtenerUbigeoLocal($destinoAncla);
             $ubiOrigenActual = $this->obtenerUbigeoLocal($origenActual);
 
             $mismoUbigeo = ($ubiDestinoAncla && $ubiOrigenActual && $ubiDestinoAncla === $ubiOrigenActual);
 
-            // 5. LOG DE AUDITORÍA: Esto te dirá en el laravel.log por qué falla o pasa
-            \Log::info("Híbrido Check: Ref {$ref} | Hito Ancla: {$hitoAncla} | Ubigeo Destino Ancla: {$ubiDestinoAncla} | Ubigeo Origen Actual: {$ubiOrigenActual} | Mismo: " . ($mismoUbigeo ? 'SÍ' : 'NO'));
+            $mismaPlanta = (strtoupper(trim((string)$destinoAncla)) !== ''
+                && strtoupper(trim((string)$destinoAncla)) === strtoupper(trim((string)$origenActual)));
 
-            // 6. Condición final: si el hito es inicio_descargue Y es el mismo ubigeo
-            if ($hitoAncla === 'inicio_descargue' && $mismoUbigeo) {
+            $anclaEnCurso = in_array($hitoAncla, [
+                'inicio_ruta',
+                'qr_llegada_destino',
+                'inicio_descargue',
+            ], true);
+
+            \Log::info("Híbrido Check: Ref {$ref} | Hito Ancla: {$hitoAncla} | Destino Ancla: {$destinoAncla} ({$ubiDestinoAncla}) | Origen Actual: {$origenActual} ({$ubiOrigenActual}) | MismoUbigeo: " . ($mismoUbigeo ? 'SÍ' : 'NO') . " | MismaPlanta: " . ($mismaPlanta ? 'SÍ' : 'NO'));
+
+            if (($mismoUbigeo || $mismaPlanta) && $anclaEnCurso) {
                 return true;
             }
-
         } catch (\Throwable $e) {
             \Log::error("Error en debeUsarMotorViejo: " . $e->getMessage());
         }
@@ -117,11 +112,9 @@ class PrediccionApiControllerGBR extends Controller
 
     private function respuesta_json_completa(stdClass $r): array
     {
-        // 1. Obtener los percentiles (márgenes) desde el modelo PHP
         $modeloLogistica = new \ModeloLogistica(app_path('ModeloGBR/modelo_data.php'));
         $stats = $modeloLogistica->estadisticas($r->banda, $r->ruta_elegida);
 
-        // 2. Calcular las 6 fechas base (lo que dicta el modelo)
         $minNormal = $this->num($r->minutos);
         $minPerfecta = $this->num($stats['p10'] ?? $minNormal);
         $minRapido = $this->num($stats['p25'] ?? $minNormal);
@@ -142,7 +135,21 @@ class PrediccionApiControllerGBR extends Controller
         $fechaConsenso = $sumar($minConsenso);
         $fechaTardado = $sumar($minTardado);
 
-        // 3. Construir "presentaciones"
+        $ahora = Carbon::now();
+        foreach ([
+                     'perfecta' => &$fechaPerfecta,
+                     'rapido' => &$fechaRapido,
+                     'normal' => &$fechaNormal,
+                     'base' => &$fechaBaseAjustada,
+                     'consenso' => &$fechaConsenso,
+                     'tardado' => &$fechaTardado,
+                 ] as $k => &$f) {
+            if ($f->lessThan($ahora)) {
+                $f = $ahora->copy();
+            }
+        }
+        unset($f);
+
         $presentaciones = [
             [
                 'clave' => 'perfecta', 'etiqueta' => 'Perfecta', 'descripcion' => 'si el viaje sale perfecto',
@@ -176,27 +183,25 @@ class PrediccionApiControllerGBR extends Controller
             ]
         ];
 
-        // 4. Construir "pasos"
         $pasos = [];
         $pasos[] = [
-            'concepto' => 'ancla', 'titulo' => 'Punto de partida',
+            'concepto' => 'ancla', 'titulo' => 'Último evento del viaje anterior',
             'detalle' => 'Viaje ' . $r->ancla->ref . ' · ' . str_replace('_', ' ', $r->hito),
             'fecha' => $r->evento->format('Y-m-d H:i:s'), 'min' => 0, 'duracion' => '0:00', 'acumulado_min' => 0
         ];
         $pasos[] = [
-            'concepto' => 'traslado', 'titulo' => 'Tiempo de viaje estimado',
-            'detalle' => 'Calculado por el modelo GBR basado en la ruta ' . $r->ruta,
+            'concepto' => 'traslado', 'titulo' => 'Tiempo hasta presentarse a cargar',
+            'detalle' => 'Estimado por el modelo GBR (turnaround entre viajes)',
             'fecha' => $fechaNormal->format('Y-m-d H:i:s'), 'min' => $minNormal,
             'duracion' => $this->formatDuracion($minNormal), 'acumulado_min' => $minNormal
         ];
         $pasos[] = [
-            'concepto' => 'presenta', 'titulo' => 'Se presenta en destino',
-            'detalle' => 'Llegada estimada',
+            'concepto' => 'presenta', 'titulo' => 'Se presenta a cargar',
+            'detalle' => 'Llegada estimada a la planta de carga del viaje siguiente',
             'fecha' => $fechaNormal->format('Y-m-d H:i:s'), 'min' => $minNormal,
             'duracion' => $this->formatDuracion($minNormal), 'acumulado_min' => $minNormal
         ];
 
-        // 5. Armar el JSON final
         return [
             'success' => true,
             'ref' => $r->objetivo->ref ?? '',
@@ -262,9 +267,6 @@ class PrediccionApiControllerGBR extends Controller
         ];
     }
 
-    /**
-     * Helper para obtener el ubigeo de un local dado su ID.
-     */
     private function obtenerUbigeoLocal(?string $plantaId): ?string
     {
         if (!$plantaId) return null;
@@ -278,13 +280,9 @@ class PrediccionApiControllerGBR extends Controller
         return $local ? $local->distrito_ubigeo : null;
     }
 
-    /**
-     * Ejecuta la predicción con el motor antiguo y devuelve la respuesta JSON.
-     */
     private function predecirConMotorViejo(string $ref, string $anclaRef, ?string $ahora)
     {
         try {
-            // Llamamos al motor viejo
             $opcionesViejas = [
                 'ancla_ref' => $anclaRef,
                 'ahora' => $ahora ?: Carbon::now()->format('Y-m-d H:i:s'),
@@ -300,14 +298,11 @@ class PrediccionApiControllerGBR extends Controller
                 \App\Database\DBPrediccionResultados::guardar($resultadoViejo, 'api_motor_viejo_hibrido');
             }
 
-            // 🚨 AQUÍ ESTÁ LA MAGIA: Devolvemos el JSON del motor viejo SIN TOCARLO
-            // Usamos el mismo método estático que usa el motor viejo para formatear su JSON
             return response()->json(\App\Http\Controllers\Api\PrediccionApiController::respuesta_json($resultadoViejo));
 
         } catch (\Throwable $e) {
             \Log::warning("Fallo motor viejo en híbrido para ref {$ref}: " . $e->getMessage());
 
-            // Fallback al GBR
             try {
                 $resultadoGbr = ModeloGbr::predecir($anclaRef, $ref, 'auto', true);
                 if ($resultadoGbr->ok) {
@@ -330,9 +325,9 @@ class PrediccionApiControllerGBR extends Controller
         $m = $abs % 60;
         return ($minutos < 0 ? '-' : '') . "$h:" . str_pad((string)$m, 2, '0', STR_PAD_LEFT);
     }
+
     private function num($valor) {
         if ($valor === null) return null;
-        // Redondea al entero más cercano y lo devuelve como entero
         return (int) round((float)$valor);
     }
 }

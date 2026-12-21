@@ -87,12 +87,17 @@ final class ModeloLogistica
     }
 
     /**
+     * Predice los minutos que faltan hasta el `presenta_para_carga` del VIAJE SIGUIENTE
+     * del mismo camión (placa), medidos desde el ancla (última etapa conocida del viaje actual).
+     *
      * @param string      $banda     '0_12h' | '12_24h' | '24_48h' | '48h_mas'
-     * @param array       $f         features (placa, etapa_base, planta_clave,
-     *                               hora_evento, dia_semana_evento, ruta_tiempo_final, planta_*)
-     * @param string|null $ruta      ruta_id tal cual en entrenamiento
-     * @param string|null $escenario 'perfecto'|'rapido'|'normal'|'tardado'|null (Solo para fallback)
-     * @return float minutos de diferencia predichos
+     * @param array       $f         features calculadas sobre el VIAJE ACTUAL (el ancla):
+     *                               placa, etapa_base, planta_clave,
+     *                               hora_evento, dia_semana_evento, ruta_tiempo_final,
+     *                               es_mismo_ubigeo, planta_*
+     * @param string|null $ruta      ruta_id del viaje actual (ancla)
+     * @param string|null $escenario 'perfecto'|'rapido'|'normal'|'tardado'|null (solo fallback)
+     * @return float minutos desde el ancla hasta el presenta_para_carga del viaje siguiente
      */
     public function predecir(string $banda, array $f, ?string $ruta = null, ?string $escenario = null): float
     {
@@ -117,5 +122,42 @@ final class ModeloLogistica
 
         // 4. Si hay modelo, predecir usando los árboles
         return $this->predecirModelo($id, $f);
+    }
+
+    /**
+     * Predice el timestamp (Unix o DateTime) en que el camión se presentará a cargar
+     * en el VIAJE SIGUIENTE, dado el timestamp del ancla (última etapa conocida del viaje actual).
+     *
+     * @param string            $banda          '0_12h' | '12_24h' | '24_48h' | '48h_mas'
+     * @param array             $f              features del viaje actual (ancla)
+     * @param int|DateTimeInterface $tsAncla    timestamp del ancla (última etapa conocida del viaje actual)
+     * @param string|null       $ruta           ruta_id del viaje actual (ancla)
+     * @param string|null       $escenario      'perfecto'|'rapido'|'normal'|'tardado'|null
+     * @return int timestamp Unix estimado del presenta_para_carga del viaje siguiente
+     */
+    public function predecirHoraPresenta(
+        string $banda,
+        array $f,
+        int|DateTimeInterface $tsAncla,
+        ?string $ruta = null,
+        ?string $escenario = null
+    ): int {
+        $minutos = $this->predecir($banda, $f, $ruta, $escenario);
+        $ts = $tsAncla instanceof DateTimeInterface ? $tsAncla->getTimestamp() : $tsAncla;
+        return $ts + (int)round($minutos * 60);
+    }
+
+    public function getRutaPromedio(string $ruta): ?float
+    {
+        $r = $this->d['indice_rutas'][$ruta] ?? null;
+        if ($r === null) return null;
+        $v = $r['prom_min'] ?? null;
+        return ($v === null || (is_float($v) && is_nan($v))) ? null : (float) $v;
+    }
+
+    public function getHorarioPromedio(string $ruta, int $dia, int $hora): ?float
+    {
+        $v = $this->d['indice_horario'][$ruta]["{$dia}_{$hora}"] ?? null;
+        return ($v === null || (is_float($v) && is_nan($v))) ? null : (float) $v;
     }
 }

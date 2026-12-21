@@ -408,12 +408,18 @@
                             carga {{ $fmt($fila->prom_fuera_carga_min) }} ·
                             descarga {{ $fmt($fila->prom_fuera_descarga_min) }}
                         </div>
+                        <div class="text-muted" style="font-size: .7rem">
+                            P25–P75 {{ $fmt($fila->p25_fuera_min) }}–{{ $fmt($fila->p75_fuera_min) }}
+                        </div>
                     </td>
                     <td class="text-end text-nowrap">
                         {{ $fmt($fila->prom_dentro_min) }}
                         <div class="text-muted" style="font-size: .72rem">
                             carga {{ $fmt($fila->prom_dentro_carga_min) }} ·
                             descarga {{ $fmt($fila->prom_dentro_descarga_min) }}
+                        </div>
+                        <div class="text-muted" style="font-size: .7rem">
+                            P25–P75 {{ $fmt($fila->p25_dentro_min) }}–{{ $fmt($fila->p75_dentro_min) }}
                         </div>
                     </td>
                     <td class="text-end text-nowrap fw-bold">{{ $fmt($fila->prom_espera_min) }}</td>

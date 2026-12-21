@@ -259,6 +259,7 @@ class DBTiemposPlanta
             'descartados_dentro' => 0,
             'sumas' => array_fill(0, 6, 0.0),
             'cuentas' => array_fill(0, 6, 0),
+            'valores' => array_fill(0, 6, []),
         ];
 
         // 0 fuera, 1 fuera_carga, 2 fuera_descarga, 3 dentro, 4 dentro_carga, 5 dentro_descarga
@@ -283,17 +284,21 @@ class DBTiemposPlanta
             if ($lado[0] !== null && $lado[0] >= 0) {
                 $medida->sumas[0] += $lado[0];
                 $medida->cuentas[0]++;
+                $medida->valores[0][] = $lado[0];
                 $indice = $lado[2] ? 1 : 2;
                 $medida->sumas[$indice] += $lado[0];
                 $medida->cuentas[$indice]++;
+                $medida->valores[$indice][] = $lado[0];
             }
 
             if ($lado[1] !== null && $lado[1] >= 0) {
                 $medida->sumas[3] += $lado[1];
                 $medida->cuentas[3]++;
+                $medida->valores[3][] = $lado[1];
                 $indice = $lado[2] ? 4 : 5;
                 $medida->sumas[$indice] += $lado[1];
                 $medida->cuentas[$indice]++;
+                $medida->valores[$indice][] = $lado[1];
             }
         }
 
@@ -306,6 +311,18 @@ class DBTiemposPlanta
         return $medida->cuentas[$indice] > 0
             ? round($medida->sumas[$indice] / $medida->cuentas[$indice], 1)
             : null;
+    }
+
+    private static function cuantil_medida(object $medida, int $indice, int $percentil): ?int
+    {
+        $valores = $medida->valores[$indice];
+        if ($valores === []) {
+            return null;
+        }
+
+        sort($valores, SORT_NUMERIC);
+
+        return (int) $valores[self::posicion($percentil, count($valores))];
     }
 
     /**
@@ -477,6 +494,18 @@ class DBTiemposPlanta
                 'prom_espera_min' => $prom_fuera !== null && $prom_dentro !== null
                     ? round($prom_fuera + $prom_dentro, 1)
                     : ($prom_fuera ?? $prom_dentro),
+                'p25_fuera_carga_min' => self::cuantil_medida($medida, 1, 25),
+                'p75_fuera_carga_min' => self::cuantil_medida($medida, 1, 75),
+                'p25_dentro_carga_min' => self::cuantil_medida($medida, 4, 25),
+                'p75_dentro_carga_min' => self::cuantil_medida($medida, 4, 75),
+                'p25_fuera_descarga_min' => self::cuantil_medida($medida, 2, 25),
+                'p75_fuera_descarga_min' => self::cuantil_medida($medida, 2, 75),
+                'p25_dentro_descarga_min' => self::cuantil_medida($medida, 5, 25),
+                'p75_dentro_descarga_min' => self::cuantil_medida($medida, 5, 75),
+                'p25_fuera_min' => self::cuantil_medida($medida, 0, 25),
+                'p75_fuera_min' => self::cuantil_medida($medida, 0, 75),
+                'p25_dentro_min' => self::cuantil_medida($medida, 3, 25),
+                'p75_dentro_min' => self::cuantil_medida($medida, 3, 75),
                 'percentil_rec' => $recomendado[2],
                 'p82_fuera_min' => $recomendado[0],
                 'p82_dentro_min' => $recomendado[1],
@@ -643,6 +672,12 @@ class DBTiemposPlanta
             'prom_fuera_carga_min', 'prom_dentro_carga_min',
             'prom_fuera_descarga_min', 'prom_dentro_descarga_min',
             'prom_fuera_min', 'prom_dentro_min', 'prom_espera_min', 'percentil',
+            'p25_fuera_carga_min', 'p75_fuera_carga_min',
+            'p25_dentro_carga_min', 'p75_dentro_carga_min',
+            'p25_fuera_descarga_min', 'p75_fuera_descarga_min',
+            'p25_dentro_descarga_min', 'p75_dentro_descarga_min',
+            'p25_fuera_min', 'p75_fuera_min',
+            'p25_dentro_min', 'p75_dentro_min',
             'p82_fuera_min', 'p82_dentro_min', 'tope_fuera_min', 'tope_dentro_min',
             'actualizado_en',
         ];
@@ -685,6 +720,18 @@ class DBTiemposPlanta
                 'prom_dentro_min' => $fila->prom_dentro_min,
                 'prom_espera_min' => $fila->prom_espera_min,
                 'percentil' => $fila->percentil_rec,
+                'p25_fuera_carga_min' => $fila->p25_fuera_carga_min,
+                'p75_fuera_carga_min' => $fila->p75_fuera_carga_min,
+                'p25_dentro_carga_min' => $fila->p25_dentro_carga_min,
+                'p75_dentro_carga_min' => $fila->p75_dentro_carga_min,
+                'p25_fuera_descarga_min' => $fila->p25_fuera_descarga_min,
+                'p75_fuera_descarga_min' => $fila->p75_fuera_descarga_min,
+                'p25_dentro_descarga_min' => $fila->p25_dentro_descarga_min,
+                'p75_dentro_descarga_min' => $fila->p75_dentro_descarga_min,
+                'p25_fuera_min' => $fila->p25_fuera_min,
+                'p75_fuera_min' => $fila->p75_fuera_min,
+                'p25_dentro_min' => $fila->p25_dentro_min,
+                'p75_dentro_min' => $fila->p75_dentro_min,
                 'p82_fuera_min' => $fila->p82_fuera_min,
                 'p82_dentro_min' => $fila->p82_dentro_min,
                 'tope_fuera_min' => $fila->tope_fuera_min,

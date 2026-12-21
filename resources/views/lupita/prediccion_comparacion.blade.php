@@ -251,7 +251,8 @@
                     @foreach(\App\Prediccion\ModeloGbr::BANDAS as $banda)
                         @foreach($escenariosList as $index => $esc)
                             @php
-                                $ka = $c->kpis_banda[$banda]->actual ?? null;
+                                // El motor actual ahora tiene KPIs por escenario (igual que el GBR)
+                                $ka = $c->kpis_banda[$banda]->actual->{$esc} ?? ($c->kpis_banda[$banda]->actual ?? null);
                                 $kg = $c->kpis_banda[$banda]->gbr->{$esc} ?? null;
 
                                 $delta = ($ka?->mae_min !== null && $kg?->mae_min !== null)

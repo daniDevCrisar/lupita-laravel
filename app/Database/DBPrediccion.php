@@ -35,6 +35,18 @@ class DBPrediccion
     /** Tope por etapa, en minutos (mismo valor que el módulo de tiempos). */
     public const TOPE_ETAPA = 2880;
 
+    private const PASO_REMANENTE = 30;
+
+    private const MIN_MUESTRAS_REMANENTE = 4;
+
+    private const HITOS_REMANENTE = [
+        'presenta_para_carga' => 'presenta_para_carga',
+        'inicio_de_carga' => 'inicio_de_carga',
+        'inicio_ruta' => 'inicio_ruta',
+        'qr_llegada_destino' => 'qr_llegada_destino',
+        'inicio_descargue' => 'inicio_descargue',
+    ];
+
     /**
      * Un tramo de hasta estas horas no lleva descanso adentro: se usa para calibrar
      * el ajuste de distancia del tramo PARCIAL (manejo sin paradas).
@@ -509,6 +521,8 @@ class DBPrediccion
         // una fila por viaje: hace falta para la mediana de cada etapa
         $filas = DB::select("
             SELECT r.ruta_id,
+                   r.presenta_para_carga, r.inicio_de_carga, r.inicio_ruta,
+                   r.qr_llegada_destino, r.inicio_descargue, r.fin_descargue,
                    TIMESTAMPDIFF(MINUTE, r.presenta_para_carga, r.inicio_de_carga) AS e2,
                    TIMESTAMPDIFF(MINUTE, r.inicio_de_carga, r.inicio_ruta) AS e3,
                    TIMESTAMPDIFF(MINUTE, r.inicio_ruta, r.qr_llegada_destino) AS e4,
@@ -520,10 +534,30 @@ class DBPrediccion
         ", [$desde->toDateTimeString(), $hasta->toDateTimeString()]);
 
         $porRuta = [];
+        $muestras = [];
+        $muestrasGlobal = [];
         foreach ($filas as $fila) {
             $ruta = (string) $fila->ruta_id;
             $porRuta[$ruta] = $porRuta[$ruta] ?? ['n' => 0, 'valores' => array_fill_keys($etapasClaves, [])];
             $porRuta[$ruta]['n']++;
+
+            $fin = self::fecha_remanente($fila->fin_descargue ?? null);
+            if ($fin !== null) {
+                foreach (self::HITOS_REMANENTE as $hito => $columna) {
+                    $inicio = self::fecha_remanente($fila->{$columna} ?? null);
+                    if ($inicio === null) {
+                        continue;
+                    }
+
+                    $min = (int) round(($fin->getTimestamp() - $inicio->getTimestamp()) / 60);
+                    if ($min <= 0 || $min > self::TOPE_ETAPA) {
+                        continue;
+                    }
+
+                    $muestras[$ruta][$hito][] = $min;
+                    $muestrasGlobal[$hito][] = $min;
+                }
+            }
 
             foreach ($etapasClaves as $clave) {
                 $valor = $fila->{$clave};
@@ -603,7 +637,40 @@ class DBPrediccion
         $plantas = self::promedios_planta();
         $catalogoRutas = self::rutas();
         foreach ($salida as $ruta => $etapas) {
-            $destino = (string) ($catalogoRutas[(string) $ruta]->destino_id ?? '');
+            $catalogo = $catalogoRutas[(string) $ruta] ?? null;
+
+            $origen = (string) ($catalogo->origen_id ?? '');
+            $carga = $origen !== '' ? ($plantas[$origen] ?? null) : null;
+            if ($carga !== null) {
+                $fuera = $carga->prom_fuera_carga_min ?? null;
+                $dentro = $carga->prom_dentro_carga_min ?? null;
+                if ($fuera !== null && (float) $fuera >= 0) {
+                    $salida[$ruta]['e2'] = (int) round((float) $fuera);
+                }
+                if ($dentro !== null && (float) $dentro >= 0) {
+                    $salida[$ruta]['e3'] = (int) round((float) $dentro);
+                }
+
+                $fueraP25 = $carga->p25_fuera_carga_min ?? null;
+                $dentroP25 = $carga->p25_dentro_carga_min ?? null;
+                if ($fueraP25 !== null && (float) $fueraP25 > 0) {
+                    $salida[$ruta]['e2_p25'] = (int) round((float) $fueraP25);
+                }
+                if ($dentroP25 !== null && (float) $dentroP25 > 0) {
+                    $salida[$ruta]['e3_p25'] = (int) round((float) $dentroP25);
+                }
+
+                $fueraP75 = $carga->p75_fuera_carga_min ?? $carga->p82_fuera_min ?? null;
+                $dentroP75 = $carga->p75_dentro_carga_min ?? $carga->p82_dentro_min ?? null;
+                if ($fueraP75 !== null && (float) $fueraP75 > 0) {
+                    $salida[$ruta]['e2_p75'] = (int) round((float) $fueraP75);
+                }
+                if ($dentroP75 !== null && (float) $dentroP75 > 0) {
+                    $salida[$ruta]['e3_p75'] = (int) round((float) $dentroP75);
+                }
+            }
+
+            $destino = (string) ($catalogo->destino_id ?? '');
             $planta = $destino !== '' ? ($plantas[$destino] ?? null) : null;
             if ($planta === null) {
                 continue;
@@ -611,21 +678,29 @@ class DBPrediccion
 
             $fuera = $planta->prom_fuera_descarga_min ?? null;
             $dentro = $planta->prom_dentro_descarga_min ?? null;
-            if ($fuera === null || $dentro === null) {
-                continue;
+            if ($fuera !== null && (float) $fuera >= 0) {
+                $salida[$ruta]['e5'] = (int) round((float) $fuera);
+            }
+            if ($dentro !== null && (float) $dentro >= 0) {
+                $salida[$ruta]['e6'] = (int) round((float) $dentro);
             }
 
-            $salida[$ruta]['e5'] = (int) round((float) $fuera);
-            $salida[$ruta]['e6'] = (int) round((float) $dentro);
-
-            // el compilado de planta trae p82 (no p75): es el techo disponible
-            $fueraP82 = $planta->p82_fuera_min ?? null;
-            $dentroP82 = $planta->p82_dentro_min ?? null;
-            if ($fueraP82 !== null && (float) $fueraP82 > 0) {
-                $salida[$ruta]['e5_p75'] = (int) round((float) $fueraP82);
+            $fueraP25 = $planta->p25_fuera_descarga_min ?? null;
+            $dentroP25 = $planta->p25_dentro_descarga_min ?? null;
+            if ($fueraP25 !== null && (float) $fueraP25 > 0) {
+                $salida[$ruta]['e5_p25'] = (int) round((float) $fueraP25);
             }
-            if ($dentroP82 !== null && (float) $dentroP82 > 0) {
-                $salida[$ruta]['e6_p75'] = (int) round((float) $dentroP82);
+            if ($dentroP25 !== null && (float) $dentroP25 > 0) {
+                $salida[$ruta]['e6_p25'] = (int) round((float) $dentroP25);
+            }
+
+            $fueraP75 = $planta->p75_fuera_descarga_min ?? $planta->p82_fuera_min ?? null;
+            $dentroP75 = $planta->p75_dentro_descarga_min ?? $planta->p82_dentro_min ?? null;
+            if ($fueraP75 !== null && (float) $fueraP75 > 0) {
+                $salida[$ruta]['e5_p75'] = (int) round((float) $fueraP75);
+            }
+            if ($dentroP75 !== null && (float) $dentroP75 > 0) {
+                $salida[$ruta]['e6_p75'] = (int) round((float) $dentroP75);
             }
         }
 
@@ -642,7 +717,75 @@ class DBPrediccion
             $salida[$ruta]['ciclo'] = $suma;
         }
 
+        $condicional = self::tabla_remanente_condicional($muestras);
+        $condicionalGlobal = self::tabla_remanente_condicional(['__global__' => $muestrasGlobal]);
+        foreach ($salida as $ruta => $etapas) {
+            $salida[$ruta]['remanente_cond'] = $condicional[(string) $ruta] ?? [];
+            $salida[$ruta]['remanente_cond_global'] = $condicionalGlobal['__global__'] ?? [];
+        }
+
         return self::$etapas[$llave] = $salida;
+    }
+
+    private static function fecha_remanente($valor): ?Carbon
+    {
+        if ($valor === null || $valor === '') {
+            return null;
+        }
+
+        try {
+            return Carbon::parse((string) $valor);
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    private static function tabla_remanente_condicional(array $muestras): array
+    {
+        $tabla = [];
+        foreach ($muestras as $grupo => $porHito) {
+            foreach ($porHito as $hito => $totales) {
+                sort($totales, SORT_NUMERIC);
+                for ($bucket = 0; $bucket <= self::TOPE_ETAPA; $bucket += self::PASO_REMANENTE) {
+                    $restantes = [];
+                    foreach ($totales as $total) {
+                        if ($total > $bucket) {
+                            $restantes[] = $total - $bucket;
+                        }
+                    }
+
+                    if (count($restantes) < self::MIN_MUESTRAS_REMANENTE) {
+                        continue;
+                    }
+
+                    sort($restantes, SORT_NUMERIC);
+                    $tabla[$grupo][$hito][(string) $bucket] = [
+                        'p25' => (int) round(self::cuantil_ordenado($restantes, 0.25)),
+                        'p50' => (int) round(self::cuantil_ordenado($restantes, 0.50)),
+                        'p75' => (int) round(self::cuantil_ordenado($restantes, 0.75)),
+                        'p85' => (int) round(self::cuantil_ordenado($restantes, 0.85)),
+                        'n' => count($restantes),
+                    ];
+                }
+            }
+        }
+
+        return $tabla;
+    }
+
+    private static function cuantil_ordenado(array $ordenados, float $p): float
+    {
+        $n = count($ordenados);
+        $posicion = ($n - 1) * max(0.0, min(1.0, $p));
+        $bajo = (int) floor($posicion);
+        $alto = (int) ceil($posicion);
+
+        if ($bajo === $alto) {
+            return (float) $ordenados[$bajo];
+        }
+
+        return (float) $ordenados[$bajo]
+            + ($posicion - $bajo) * ((float) $ordenados[$alto] - (float) $ordenados[$bajo]);
     }
 
     /**
@@ -867,7 +1010,14 @@ class DBPrediccion
         try {
             $filas = DB::select("SELECT planta_id, nombre, ubigeo, departamento, viajes,
                     prom_fuera_carga_min, prom_dentro_carga_min, prom_fuera_descarga_min,
-                    prom_dentro_descarga_min, prom_fuera_min, prom_dentro_min, prom_espera_min
+                    prom_dentro_descarga_min, prom_fuera_min, prom_dentro_min, prom_espera_min,
+                    p25_fuera_carga_min, p75_fuera_carga_min,
+                    p25_dentro_carga_min, p75_dentro_carga_min,
+                    p25_fuera_descarga_min, p75_fuera_descarga_min,
+                    p25_dentro_descarga_min, p75_dentro_descarga_min,
+                    p25_fuera_min, p75_fuera_min,
+                    p25_dentro_min, p75_dentro_min,
+                    p82_fuera_min, p82_dentro_min
                 FROM tiempos_planta_promedio");
         } catch (\Throwable $e) {
             return self::$promedios_planta = [];

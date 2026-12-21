@@ -695,7 +695,9 @@ class Servicio
             // lo que le falta del viaje en curso, con el p25 de cada etapa. La ida
             // (e4) NO se mezcla con la placa ni con la celda día/hora: son medianas.
             $restantePerfecta = $viajeEnCurso
-                ? MotorPresenta::faltantes_p25((string) ($ancla->hito ?? ''), $etapasAncla)
+                ? (MotorPresenta::remanente_condicional((string) ($ancla->hito ?? ''), $etapasAncla,
+                    (int) ($edadAncla ?? 0), 0.25)
+                    ?? MotorPresenta::faltantes_p25((string) ($ancla->hito ?? ''), $etapasAncla))
                 : null;
 
             // con posición declarada y viaje en curso, la ida se rutea en vía libre.

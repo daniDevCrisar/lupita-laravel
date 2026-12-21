@@ -9,7 +9,6 @@ use stdClass;
 
 class ModeloGbr
 {
-    // 1. NUEVAS BANDAS
     public const BANDAS = ['0_12h', '12_24h', '24_48h', '48h_mas'];
 
     public const ETIQUETAS_BANDA = [
@@ -18,9 +17,6 @@ class ModeloGbr
         '24_48h' => '24 a 48 h',
         '48h_mas' => '48 h o más',
     ];
-
-    // 2. ELIMINAMOS LOS ESCENARIOS
-    // (El modelo nuevo no tiene escenarios múltiples)
 
     public const FEATURES_PLANTA = [
         'planta_prom_fuera_carga_min',
@@ -71,7 +67,8 @@ class ModeloGbr
         $objetivo = DBPrediccion::ref($refObjetivo);
         if ($objetivo === null) { $salida->error = "La referencia a predecir {$refObjetivo} no existe."; return $salida; }
 
-        $resultado = self::predecirEscenarios($ancla, $objetivo, $banda, $soloRutaCompilada);
+        // Producción: modoBacktest = false
+        $resultado = self::predecirEscenarios($ancla, $objetivo, $banda, $soloRutaCompilada, null, false);
         if (!$resultado->ok) { $salida->error = $resultado->error; return $salida; }
 
         $salida->ok = true;
@@ -90,12 +87,10 @@ class ModeloGbr
         $salida->fecha_objetivo_referencia = $resultado->fecha_objetivo_referencia;
         $salida->features = $resultado->features;
 
-        // 3. ASIGNACIÓN PLANA DE LA PREDICCIÓN
         $salida->minutos = $resultado->minutos;
         $salida->presenta = $resultado->presenta;
         $salida->real = $resultado->real;
 
-        // Calcular el error si hay fecha real
         if ($resultado->real !== null && $resultado->presenta !== null) {
             $salida->error_min = ($resultado->presenta->getTimestamp() - $resultado->real->getTimestamp()) / 60;
         }
@@ -107,7 +102,9 @@ class ModeloGbr
         stdClass $ancla,
         stdClass $objetivo,
         ?string $bandaForzada = null,
-        bool $soloRutaCompilada = false
+        bool $soloRutaCompilada = false,
+        ?string $hitoForzado = null,
+        bool $modoBacktest = false
     ): stdClass {
         $salida = (object) [
             'ok' => false, 'error' => null, 'ancla' => $ancla, 'objetivo' => $objetivo,
@@ -118,34 +115,40 @@ class ModeloGbr
             'minutos' => null, 'presenta' => null, 'real' => null,
         ];
 
-        $hito = self::eventoAncla($ancla);
+        if ($hitoForzado !== null) {
+            $hito = self::fecha($ancla->{$hitoForzado} ?? null) !== null ? $hitoForzado : null;
+        } else {
+            $hito = self::eventoAncla($ancla);
+        }
         $evento = $hito !== null ? self::fecha($ancla->{$hito} ?? null) : null;
         if ($hito === null || $evento === null) {
             $salida->error = 'La referencia ancla no tiene ningún hito con fecha válida.';
             return $salida;
         }
 
-        // 1. Obtener la fecha real si existe
+        // NO se bloquea el ancla por "no cerrada": el GBR se entrenó con todas las
+        // etapas (ETAPAS_ANCLA). Si el ancla está en qr_llegada_destino, inicio_ruta,
+        // etc., se predice igual. El caso de retorno local con ancla en curso lo deriva
+        // al motor viejo el controlador (debeUsarMotorViejo()).
+
         $real = self::fecha($objetivo->presenta_para_carga ?? null);
 
-        // 2. Calcular el horizonte y definir la fecha objetivo
         if ($real !== null) {
-            // Si ya presentó, usamos la fecha real para calcular el horizonte
             $horizonte = ($real->getTimestamp() - $evento->getTimestamp()) / 60;
             $fechaObjetivo = $real;
         } else {
-            // Si no ha presentado, calculamos el horizonte con el tiempo transcurrido hasta AHORA
-            $ahora = Carbon::now();
-            $horizonte = ($ahora->getTimestamp() - $evento->getTimestamp()) / 60;
-
-            // Para el reporte, usamos el compromiso o el ahora
-            $fechaObjetivo = self::fecha($objetivo->compromiso_carga ?? null) ?? $ahora;
+            $compromiso = self::fecha($objetivo->compromiso_carga ?? null);
+            if ($compromiso !== null) {
+                $horizonte = ($compromiso->getTimestamp() - $evento->getTimestamp()) / 60;
+                $fechaObjetivo = $compromiso;
+            } else {
+                $horizonte = null;
+                $fechaObjetivo = Carbon::now();
+            }
         }
 
-        $bandaAuto = self::clasificarBanda($horizonte);
+        $bandaAuto = $horizonte !== null ? self::clasificarBanda($horizonte) : '0_12h';
         $banda = self::bandaValida($bandaForzada) ?? $bandaAuto;
-
-
 
         try { $modelo = self::modelo(); }
         catch (\Throwable $e) { $salida->error = 'No se pudo cargar el modelo: ' . $e->getMessage(); return $salida; }
@@ -153,34 +156,14 @@ class ModeloGbr
         $rutaPrev = self::textoCat($ancla->ruta_id ?? null, 'SIN_RUTA');
         $rutaCurr = self::textoCat($objetivo->ruta_id ?? null, 'SIN_RUTA');
 
-        // El camino que importa para la PRESENTACION no es la ruta del viaje
-        // nuevo, sino el regreso desde donde quedó el viaje ancla hasta la
-        // planta donde debe cargar la ref objetivo.
+        $plantaClave = self::plantaClave($rutaPrev) ?? 'SIN_PLANTA';
         $rutaRetorno = self::rutaRetorno($ancla, $objetivo, $rutaPrev, $rutaCurr);
         $candidatos = $rutaRetorno !== null ? [$rutaRetorno] : [];
-        $plantaClave = self::plantaClave($rutaCurr) ?? 'SIN_PLANTA';
-
-        if ($soloRutaCompilada && $rutaRetorno !== null && !$modelo->tieneRuta($banda, $rutaRetorno)) {
-            $salida->error = "La ruta de retorno {$rutaRetorno} no está compilada en la banda {$banda}; no se estima tiempo.";
-            $salida->ruta = $rutaRetorno;
-            $salida->ruta_objetivo = $rutaCurr;
-            $salida->candidatos = $candidatos;
-            $salida->planta_clave = $plantaClave;
-            return $salida;
-        }
-
         $rutaElegida = null;
-        foreach ($candidatos as $candidato) {
-            if ($modelo->tieneRuta($banda, $candidato)) {
-                $rutaElegida = $candidato;
-                break;
-            }
-        }
 
-        $features = self::features($modelo, $ancla, $hito, $evento, $rutaCurr, $plantaClave);
+        $features = self::features($modelo, $ancla, $hito, $evento, $rutaPrev, $plantaClave);
 
         try {
-            // 4. LLAMADA AL NUEVO MODELO (SOLO 1 PREDICCIÓN)
             $minutos = $modelo->predecir($banda, $features, $rutaElegida);
         } catch (\Throwable $e) {
             $salida->error = 'El modelo falló al predecir: ' . $e->getMessage();
@@ -189,20 +172,28 @@ class ModeloGbr
 
         $presenta = $evento->copy()->addSeconds((int) round($minutos * 60));
 
+        // Salvaguarda presenta >= ahora: SOLO en producción
+        if (!$modoBacktest) {
+            $ahora = Carbon::now();
+            if ($presenta->lessThan($ahora)) {
+                $presenta = $ahora->copy();
+                $minutos = ($presenta->getTimestamp() - $evento->getTimestamp()) / 60;
+            }
+        }
+
         $salida->ok = true;
         $salida->hito = $hito;
         $salida->evento = $evento;
-        $salida->horizonte_min = (int) round($horizonte);
+        $salida->horizonte_min = $horizonte !== null ? (int) round($horizonte) : null;
         $salida->banda = $banda;
         $salida->banda_auto = $bandaAuto;
-        $salida->ruta = $rutaRetorno ?? $rutaCurr;
+        $salida->ruta = $rutaRetorno ?? $rutaPrev;
         $salida->ruta_objetivo = $rutaCurr;
         $salida->ruta_elegida = $rutaElegida;
         $salida->candidatos = $candidatos;
         $salida->planta_clave = $plantaClave;
         $salida->fecha_objetivo_referencia = $fechaObjetivo;
         $salida->features = $features;
-
         $salida->minutos = $minutos;
         $salida->presenta = $presenta;
         $salida->real = $real;
@@ -217,10 +208,10 @@ class ModeloGbr
 
         $placaFiltro = strtoupper(trim((string) ($filtros['placa'] ?? '')));
         $pedido = (int) ($filtros['limite'] ?? 40);
-        // Si el límite es 0 (todas), lo subimos a 10000
         $limite = $pedido <= 0 ? 10000 : max(1, min(10000, $pedido));
 
         $bandaForzada = self::bandaValida($filtros['banda'] ?? null);
+        $hitoFiltro = $filtros['hito'] ?? null;
 
         $pares = [];
         $sinAncla = 0; $horizonteNegativo = 0;
@@ -236,7 +227,11 @@ class ModeloGbr
                 if ($desde && $real->lessThan($desde)) continue;
                 if ($hasta && $real->greaterThan($hasta)) continue;
 
-                $hito = self::eventoAncla($prev);
+                if ($hitoFiltro !== null) {
+                    $hito = self::fecha($prev->{$hitoFiltro} ?? null) !== null ? $hitoFiltro : null;
+                } else {
+                    $hito = self::eventoAncla($prev);
+                }
                 $evento = $hito !== null ? self::fecha($prev->{$hito} ?? null) : null;
                 if ($hito === null || $evento === null) { $sinAncla++; continue; }
 
@@ -258,7 +253,8 @@ class ModeloGbr
         $filas = []; $errores = []; $bandas = []; $fallos = 0;
 
         foreach ($pares as $par) {
-            $resultado = self::predecirEscenarios($par->prev, $par->curr, $bandaForzada);
+            // Backtest: modoBacktest = true
+            $resultado = self::predecirEscenarios($par->prev, $par->curr, $bandaForzada, false, $hitoFiltro, true);
             if (!$resultado->ok) {
                 $fallos++;
                 continue;
@@ -267,7 +263,6 @@ class ModeloGbr
             $banda = $resultado->banda;
             $bandas[$banda] = true;
 
-            // --- NUEVO: CALCULAR TODOS LOS ESCENARIOS ---
             $modeloLogistica = self::modelo();
             $stats = $modeloLogistica->estadisticas($banda, $resultado->ruta_elegida);
 
@@ -300,7 +295,6 @@ class ModeloGbr
                     'error_min' => $error
                 ];
 
-                // Guardamos el error para el KPI
                 $errores[$banda][$clave][] = $error;
             }
 
@@ -318,7 +312,7 @@ class ModeloGbr
                 'banda_auto' => $resultado->banda_auto,
                 'horizonte_min' => (int) round($par->horizonte),
                 'real' => $par->real,
-                'escenarios' => $escenarios, // <-- AQUÍ GUARDAMOS LOS 6 ESCENARIOS
+                'escenarios' => $escenarios,
                 'features' => $resultado->features,
             ];
         }
@@ -378,8 +372,15 @@ class ModeloGbr
         return null;
     }
 
-    private static function features(\ModeloLogistica $modelo, stdClass $ancla, string $hito, Carbon $evento, string $rutaCurr, string $plantaClave): array
-    {
+    private static function features(
+        \ModeloLogistica $modelo,
+        stdClass $ancla,
+        string $hito,
+        Carbon $evento,
+        string $rutaAncla,
+        string $plantaClave,
+        ?Carbon $ahora = null
+    ): array {
         $features = [
             'placa' => self::placa($ancla->placa ?? null),
             'etapa_base' => $hito,
@@ -388,74 +389,85 @@ class ModeloGbr
             'dia_semana_evento' => (int) $evento->format('N') - 1,
         ];
 
-        // --- LÓGICA DE TRASLADO CON UBIGEOS ---
+        [$origenAncla, $destinoAncla] = self::extraerOrigenDestino($rutaAncla);
 
-        $rutaPrev = self::textoCat($ancla->ruta_id ?? null, 'SIN_RUTA');
-        [$_, $destinoPrev] = self::extraerOrigenDestino($rutaPrev);
-        [$origenCurr, $_] = self::extraerOrigenDestino($rutaCurr);
-
-        $ubigeoDestino = self::obtenerUbigeo($destinoPrev);
-        $ubigeoOrigen = self::obtenerUbigeo($origenCurr);
+        $ubigeoOrigen = self::obtenerUbigeo($origenAncla);
+        $ubigeoDestino = self::obtenerUbigeo($destinoAncla);
 
         $mismoUbigeo = false;
-        if ($ubigeoDestino && $ubigeoOrigen) {
-            $mismoUbigeo = ($ubigeoDestino === $ubigeoOrigen);
+        if ($ubigeoOrigen && $ubigeoDestino) {
+            $mismoUbigeo = ($ubigeoOrigen === $ubigeoDestino);
         } else {
-            $mismoUbigeo = ($destinoPrev && $origenCurr && $destinoPrev === $origenCurr);
+            $mismoUbigeo = ($origenAncla && $destinoAncla && $origenAncla === $destinoAncla);
         }
+
+        $features['es_mismo_ubigeo'] = $mismoUbigeo ? 1 : 0;
 
         if ($mismoUbigeo) {
-            // Si es el mismo ubigeo, forzamos 15 minutos.
             $features['ruta_tiempo_final'] = 15.0;
-            \Log::info("GBR: Mismo ubigeo detectado ({$destinoPrev} -> {$origenCurr}). Forzando ruta_tiempo_final = 15.0");
         } else {
-            // Si es diferente, calculamos el viaje normal.
-            $features['ruta_tiempo_final'] = self::calcularTiempoRuta($rutaCurr, $evento, $modelo);
-            \Log::info("GBR: Diferente ubigeo ({$destinoPrev} -> {$origenCurr}). Tiempo calculado = {$features['ruta_tiempo_final']}");
+            $features['ruta_tiempo_final'] = self::calcularTiempoRuta($rutaAncla, $evento, $hito, $modelo);
         }
 
-        $plantaFeatures = $modelo->featuresPlanta($rutaCurr);
+        $plantaFeatures = $modelo->featuresPlanta($rutaAncla);
         foreach (self::FEATURES_PLANTA as $clave) {
             $valor = $plantaFeatures[$clave] ?? null;
             $features[$clave] = (is_float($valor) && is_nan($valor)) ? null : $valor;
         }
 
+        // --- NUEVAS FEATURES: viaje ancla en curso ---
+
+        // "ahora" de la consulta: en producción es Carbon::now(); en backtest es el t_consulta simulado
+        $ahora = $ahora ?? Carbon::now();
+
+        // edad_ancla_min: minutos entre el ancla y "ahora"
+        $features['edad_ancla_min'] = max(0, ($ahora->getTimestamp() - $evento->getTimestamp()) / 60);
+
+        // tiempo_restante_ancla_min: suma de promedios de las etapas que faltan desde el hito
+        // hasta fin_descargue. Se usa MotorPresenta::faltantes() (promedios de ruta), NO
+        // fin_descargue real (eso sería leakage cuando el ancla está en curso).
+        $etapasPorRuta = DBPrediccion::etapas_por_ruta(
+            $ahora->copy()->subDays(60),
+            $ahora
+        );
+        $etapasAncla = $etapasPorRuta[$rutaAncla] ?? [];
+        $features['tiempo_restante_ancla_min'] = MotorPresenta::faltantes($hito, $etapasAncla) ?? 0;
+
+        // ancla_cerrada: 1 si el hito es fin_descargue o inicio_descargue
+        $features['ancla_cerrada'] = in_array($hito, ['fin_descargue', 'inicio_descargue'], true) ? 1 : 0;
+
+        // --- FIN NUEVAS FEATURES ---
+
         return $features;
     }
-
     private static function obtenerUbigeo(?string $plantaId): ?string
     {
         if (!$plantaId) return null;
         $plantaId = strtoupper(trim($plantaId));
 
-        // Asume que tu tabla se llama 'locales' y el id es 'LOC_...'
         $local = DB::table('locales')->where('id', $plantaId)->first();
         return $local ? $local->distrito_ubigeo : null;
     }
 
-    /**
-     * Calcula el tiempo de ruta final (75% general + 25% horario) * 0.75 si va vacío.
-     * Esta lógica debe coincidir con el script de Python.
-     */
-    private static function calcularTiempoRuta(string $ruta, Carbon $evento, \ModeloLogistica $modelo): float
+    private static function calcularTiempoRuta(string $ruta, Carbon $evento, string $hito, \ModeloLogistica $modelo): ?float
     {
-        // Este método idealmente debería estar dentro de ModeloLogistica para leer los arrays guardados.
-        // Aquí hacemos una aproximación usando los datos que tengamos.
+        $base = $modelo->getRutaPromedio($ruta);
+        $h = $modelo->getHorarioPromedio($ruta, (int) $evento->format('N') - 1, (int) $evento->format('G'));
 
-        // 1. Obtener promedio base de la ruta
-        $base = 0;
-        // (NOTA: Debes asegurarte de que ModeloLogistica tenga un método para leer indice_rutas)
-        // $base = $modelo->getRutaPromedio($ruta) ?? 0;
+        if ($base === null && $h === null) {
+            return null;
+        }
 
-        // 2. Obtener promedio de horario
-        $h = 0;
-        // $h = $modelo->getHorarioPromedio($ruta, $evento->dayOfWeek, $evento->hour) ?? 0;
+        if ($base !== null && $h !== null) {
+            $ajustado = ($base * 0.75) + ($h * 0.25);
+        } elseif ($base !== null) {
+            $ajustado = $base;
+        } else {
+            $ajustado = $h;
+        }
 
-        // 3. Mezcla (75% / 25%)
-        $ajustado = ($base * 0.75) + ($h * 0.25);
-
-        // 4. Factor vacío (0.75)
-        return $ajustado * 0.75;
+        $factorVacio = ($hito === 'presenta_para_carga') ? 0.75 : 1.0;
+        return $ajustado * $factorVacio;
     }
 
     private static function rutaRetorno(stdClass $ancla, stdClass $objetivo, string $rutaPrev, string $rutaCurr): ?string
@@ -484,24 +496,6 @@ class ModeloGbr
         $clave = \ModeloLogistica::normalizarClave($texto);
 
         return $clave !== '' ? $clave : null;
-    }
-
-    private static function rutasCandidatas(string $rutaPrev, string $rutaCurr): array
-    {
-        [$_, $destinoPrev] = self::extraerOrigenDestino($rutaPrev);
-        [$origenNext, $_] = self::extraerOrigenDestino($rutaCurr);
-
-        $dir = null; $inv = null;
-        if ($destinoPrev !== null && $origenNext !== null && $destinoPrev !== $origenNext) {
-            $dir = 'RUT_' . $destinoPrev . '-' . $origenNext;
-            $inv = 'RUT_' . $origenNext . '-' . $destinoPrev;
-        }
-
-        $salida = [];
-        foreach ([$rutaCurr, $dir, $inv, $rutaPrev] as $candidato) {
-            if ($candidato !== null && trim((string) $candidato) !== '') $salida[] = (string) $candidato;
-        }
-        return $salida;
     }
 
     private static function extraerOrigenDestino(string $ruta): array
@@ -544,7 +538,6 @@ class ModeloGbr
 
         if ($n === 0) return $salida;
 
-        // 1. Filtramos para quedarnos solo con los errores "válidos" (menores a 7 días)
         $validos = [];
         foreach ($errores as $error) {
             if (abs($error) <= self::TOPE_KPI_MIN) {
@@ -552,7 +545,6 @@ class ModeloGbr
             }
         }
 
-        // 2. El sesgo se calcula con los errores válidos, no con todos
         if (count($validos) > 0) {
             $salida->sesgo_min = round(array_sum($validos) / count($validos), 2);
         } else {
@@ -561,7 +553,6 @@ class ModeloGbr
 
         if ($validos === []) return $salida;
 
-        // 3. El resto de métricas se calculan con los válidos
         $absolutos = array_map('abs', $validos);
         $m = count($absolutos);
         $salida->n_validos = $m;
